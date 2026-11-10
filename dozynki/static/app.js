@@ -1484,6 +1484,12 @@ function renderTnsBanner() {
   }).join(" · ");
 }
 
+// The per-alert values behind a mean, folded away behind a small button.
+function perAlert(values) {
+  if (!values?.length) return "";
+  return ` <details class="per-alert"><summary>all ${values.length}</summary><span class="muted">${values.map((r) => fmt(r, 2)).join(", ")}</span></details>`;
+}
+
 function renderOpinions() {
   const el = $("#opinions");
   renderTnsBanner();
@@ -1495,7 +1501,7 @@ function renderOpinions() {
   $("#op-state").textContent = "";
   const op = cur.opinions;
   let html = renderNeighborhood(op.neighborhood) + `<h3>Real/bogus scores</h3><div style="font-size:12px">
-    LSST reliability mean <b>${fmt(op.reliability.lsst_mean, 3)}</b> <span class="muted">(${op.reliability.lsst_per_alert.map((r) => fmt(r, 2)).join(", ")})</span><br>
+    LSST reliability mean <b>${fmt(op.reliability.lsst_mean, 3)}</b>${perAlert(op.reliability.lsst_per_alert)}<br>
     ZTF drb mean <b>${fmt(op.reliability.ztf_drb_mean, 3)}</b></div>`;
   const al = op.alerce || {};
   for (const survey of al.off ? [] : ["lsst", "ztf"]) {
