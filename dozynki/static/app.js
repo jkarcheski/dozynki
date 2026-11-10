@@ -48,6 +48,9 @@ async function api(path, opts = {}) {
 // ---------- setup ----------
 
 async function init() {
+  // the tractor from the first moment: config, the mode's counts and the next object can take a few seconds
+  $("#obj-title").textContent = "Loading…";
+  $("#lc").innerHTML = Harvest.loading("Opening the vetter…");
   CFG = await api("/api/config");
   $("#sources-open").onclick = openSources;
   $("#sources-save").onclick = saveSources;
@@ -649,6 +652,7 @@ async function doExport() {
 
 async function next() {
   const exclude = cur && !cur.labels.length ? [...skipped, cur.evidence.object_id] : skipped;
+  if (!cur) $("#lc").innerHTML = Harvest.loading("Finding the next object…");  // the first, or after a skip
   const r = await api(`/api/next?exclude=${encodeURIComponent(exclude.join(","))}&${filterQuery()}`);
   if (filtersActive()) $("#f-matching").textContent = `${r.n_matching} of ${r.n_pending} pending match`;
   renderModeStatus(r);
