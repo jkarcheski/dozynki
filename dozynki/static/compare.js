@@ -82,6 +82,8 @@ function changed() {
 
 async function run() {
   const token = ++evalToken;
+  const cards = [[$("#matrix"), "Comparing the two sources…"], [$("#summary"), "Scoring every source against the reference…"]]
+    .map(([el, msg]) => { const card = el.closest(".card"); Harvest.wait(card, msg); return card; });
   try {
     const [res, summary] = await Promise.all([api("/api/compare", request()), api("/api/compare/summary", request())]);
     if (token !== evalToken) return; // a newer request superseded this one
@@ -94,6 +96,8 @@ async function run() {
     result = null;
     $("#err").textContent = e.message;
     for (const id of ["#matrix", "#metrics", "#per-class", "#cell", "#pop", "#summary"]) $(id).innerHTML = "";
+  } finally {
+    if (token === evalToken) cards.forEach(Harvest.done);
   }
 }
 

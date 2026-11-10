@@ -133,7 +133,7 @@ def _raw(object_ids):
     stamps = {r["object_id"]: r["fetched_at"] for r in db.query("SELECT object_id, fetched_at FROM cache WHERE kind = 'antares'")}
     out = {}
     for oid, f in feats.items():
-        if f is None:
+        if f is None or oid not in stamps:  # no ANTARES payload left to draw a light curve from
             continue
         hit = _lc_memo.get(oid)
         if hit is None or hit[0] != stamps.get(oid):

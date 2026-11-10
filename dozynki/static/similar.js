@@ -215,6 +215,9 @@ function renderMap() {
     margin: { l: 50, r: 10, t: 10, b: 50 }, legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom" },
     xaxis: { title: pc(0), ...grid }, yaxis: { title: pc(1), ...grid }, dragmode: "zoom", uirevision: query(),
   }), { displaylogo: false, responsive: true });
+  // Plotly gives the div .on only once it has drawn, which a failed or overtaken first load never gets to
+  const map = $("#map");
+  if (!map._clicks) map._clicks = map.on("plotly_click", (ev) => select(ev.points[0]?.customdata)) || true;
 }
 
 function renderAxes() {
@@ -290,6 +293,8 @@ let loadSeq = 0, selectSeq = 0;
 async function select(id) {
   if (!id) return;
   const seq = ++selectSeq;
+  const card = $("#tiles").closest(".card");
+  Harvest.wait(card, `Finding the nearest neighbors of ${esc(id)}…`);
   try {
     const nn = await api(`/api/similar/${encodeURIComponent(id)}?k=${state.k}&pool=${state.pool}&${query()}`);
     if (seq !== selectSeq) return;
@@ -300,12 +305,16 @@ async function select(id) {
     NN = null;
     toast(`Could not find neighbors of ${id}: ${e.message}`, 6000);
   }
+  if (seq === selectSeq) Harvest.done(card);
   render();
 }
 
 async function load() {
   const seq = ++loadSeq;
   selectSeq++;  // neighbors asked for under the old settings no longer match the map
+  Harvest.done($("#tiles").closest(".card"));  // and their lookup's tractor goes with them
+  const card = $("#map").closest(".card");
+  Harvest.wait(card, "Placing every object on the feature map…");
   try {
     const data = await api(`/api/similar?${query()}`);
     if (seq !== loadSeq) return;
@@ -316,6 +325,8 @@ async function load() {
     else { NN = null; state.selected = null; render(); }
   } catch (e) {
     if (seq === loadSeq) toast(`Could not load objects: ${e.message}`, 6000);
+  } finally {
+    if (seq === loadSeq) Harvest.done(card);
   }
 }
 
@@ -352,7 +363,6 @@ async function init() {
     await load();
     if (state.selected === fromUrl) toast(`${fromUrl} isn't in the random sample, so the map shows everything queued`, 6000);
   }
-  $("#map").on("plotly_click", (ev) => select(ev.points[0]?.customdata));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
 }
 

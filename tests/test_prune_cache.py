@@ -46,3 +46,20 @@ def test_needed_objects_keep_their_cache():
     db.prune_cache(4, keep=["pr_example"])
     for oid in ("pr_lab", "pr_list", "pr_watch", "pr_random", "pr_example"):
         assert _has_cache(oid), oid
+
+
+def test_features_notice_a_pruned_fetch():
+    """When the prune drops an object's ANTARES fetch but leaves a newer one of another kind, features_for
+    must not hand back the features it remembered, and similar._raw must skip the object rather than fail
+    (it read the missing payload and 500'd the similar page on a server that had been up a while)."""
+    from dozynki import rejection, similar
+
+    _cached("pr_mixed")
+    db.cache_put("pr_mixed", "crossmatch", {})  # recent, so the prune keeps it and the newest stamp holds
+    rejection._features_memo["pr_mixed"] = ((db.query(
+        "SELECT MAX(fetched_at) t FROM cache WHERE object_id = 'pr_mixed'")[0]["t"]), {"stale": True})
+    db.prune_cache(4)
+    assert not db.cache_get("pr_mixed", "antares")
+    assert rejection.features_for(["pr_mixed"])["pr_mixed"] != {"stale": True}
+    rejection._features_memo["pr_mixed"] = (None, {"stale": True})  # however the memo got there
+    assert similar._raw(["pr_mixed"]) == {}

@@ -574,8 +574,9 @@ _features_memo = {}  # object_id -> (newest cache fetched_at, features)
 
 
 def features_for(object_ids):
-    """features() for many objects, recomputed only when an object's cache has changed."""
-    stamps = {r["object_id"]: r["t"] for r in db.query("SELECT object_id, MAX(fetched_at) t FROM cache GROUP BY object_id")}
+    """features() for many objects, recomputed only when an object's cache has changed: a fetch added, or one
+    dropped by db.prune_cache (which can leave the newest fetch alone, so the count is part of the stamp)."""
+    stamps = {r["object_id"]: (r["t"], r["n"]) for r in db.query("SELECT object_id, MAX(fetched_at) t, COUNT(*) n FROM cache GROUP BY object_id")}
     out = {}
     for oid in object_ids:
         hit = _features_memo.get(oid)

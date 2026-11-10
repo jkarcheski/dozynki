@@ -133,6 +133,10 @@
 .tractor-load .wheel:not(.big) { animation-duration: .65s; }
 .tractor-load .road { stroke: var(--soil); stroke-width: 2; stroke-dasharray: 6 5; animation: road .5s linear infinite; }
 @keyframes road { to { stroke-dashoffset: 11; } }
+/* Harvest.wait: the same, laid over a card that is loading */
+.waiting { position: relative; min-height: 170px; }
+.wait-over { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center;
+  padding: 16px; text-align: center; border-radius: inherit; background: color-mix(in srgb, var(--card) 72%, transparent); }
 
 @media (prefers-reduced-motion: reduce) {
   .tractor-load * { animation: none !important; }

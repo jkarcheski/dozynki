@@ -86,6 +86,24 @@ const Harvest = (() => {
       + `<span>${html}</span></div>`;
   }
 
+  // The tractor over a card while its data loads: on the empty card the first time, dimming what it shows on a
+  // reload. done(card) takes it away. Calling wait again only changes the message.
+  function wait(card, html) {
+    let over = card.querySelector(":scope > .wait-over");
+    if (!over) {
+      over = document.createElement("div");
+      over.className = "wait-over";
+      card.append(over);
+    }
+    over.innerHTML = loading(html);
+    card.classList.add("waiting");
+  }
+
+  function done(card) {
+    card.querySelector(":scope > .wait-over")?.remove();
+    card.classList.remove("waiting");
+  }
+
   // ---------- landscape ----------
 
   // A range of peaks as [x, y] points across the 1000-wide field, closed down to y0; peaks above
@@ -338,5 +356,5 @@ const Harvest = (() => {
     return overlay(`needle${rare ? " rare" : ""}${calm() ? " still" : ""}`, svg, caption, rare ? 6000 : 4800);
   }
 
-  return { field, mountStack, useStack, setStack, reap, needle, loading };
+  return { field, mountStack, useStack, setStack, reap, needle, loading, wait, done };
 })();
