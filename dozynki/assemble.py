@@ -245,11 +245,23 @@ def prefetch(object_ids, labeler=None):
         _prefetch_pool.submit(_prefetch_one, oid, labeler)
 
 
+def load_everything(object_id, labeler=None):
+    """load() and labeler's own sources (YSE PZ, Lasair) side by side: those two need only the ANTARES payload,
+    so they don't wait behind the slowest of the rest (often IRSA's archival search)."""
+    off = switches.off(labeler)
+    if not labeler:
+        return load(object_id, off=off)
+    load_antares(object_id)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        profile = pool.submit(with_profile, object_id, _gather(object_id), labeler)
+        rest = pool.submit(load, object_id, off=off)
+        profile.result()
+        return rest.result()
+
+
 def _prefetch_one(object_id, labeler):
     try:
-        raw = load(object_id, off=switches.off(labeler))
-        if labeler:
-            with_profile(object_id, raw, labeler)
+        load_everything(object_id, labeler)
     except Exception:
         pass
     finally:
@@ -270,9 +282,7 @@ def load_in_background(object_id, labeler=None):
 
     def run():
         try:
-            raw = load(object_id, off=switches.off(labeler))
-            if labeler:
-                with_profile(object_id, raw, labeler)
+            load_everything(object_id, labeler)
         except Exception:
             pass
         finally:

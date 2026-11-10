@@ -703,8 +703,9 @@ def get_object(object_id: str, request: Request, refresh: bool = False, quick: b
 def reveal(object_id: str, request: Request):
     if _blind(request) and not _has_blind_label(object_id, _who(request)):
         raise HTTPException(403, "commit a blind label first")
+    # what has arrived so far, at once: the vetter keeps polling for the rest while any is still loading
     off = switches.off(_who(request))
-    raw = assemble.with_profile(object_id, assemble.load(object_id, off=off), _who(request))
+    raw, _ = assemble.quick(object_id, _who(request))
     return _opinions(object_id, switches.hide(raw, off))
 
 

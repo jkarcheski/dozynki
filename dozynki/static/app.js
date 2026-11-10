@@ -761,9 +761,9 @@ function renderPending(pending, error) {
 // keeping the form and the selected point.
 function showObject(data, first) {
   if (!first && cur.labels.length > data.labels.length) {
-    // committed while the rest was loading: keep that label and the opinions it revealed
+    // committed while the rest was loading: keep that label, and the opinions it revealed unless these are newer
     data.labels = cur.labels;
-    if (cur.revealed) Object.assign(data, { revealed: true, opinions: cur.opinions });
+    if (cur.revealed && !data.opinions) Object.assign(data, { revealed: true, opinions: cur.opinions });
   }
   cur = data;
   const ev = cur.evidence;
@@ -1514,6 +1514,7 @@ function renderNeighborhood(nb) {
   const oid = cur.evidence.object_id;
   let html = `<h3>Neighborhood</h3><div class="neighborhood">`;
   if (!nb) return html + `<div class="muted" style="font-size:12px">no features cached yet, or no labeled object shares enough of them</div></div>`;
+  if (nb.building) return html + `<div class="muted" style="font-size:12px">still being worked out: the server was just restarted, which takes up to a minute. It shows on the next object.</div></div>`;
   const pct = (x) => `${Math.round(x * 100)}%`;
   html += `<div style="font-size:12px"><b>${nb.n_transient} of ${nb.k}</b> nearest labeled are transients
     <span class="muted">(${nb.lift == null ? "—" : fmt(nb.lift, 1) + "×"} the ${pct(nb.base)} of all ${nb.pool} labeled)</span><br>

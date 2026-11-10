@@ -16,6 +16,11 @@ order() sorts a haystack by one of them. Sorting by transient gives every EXPLOR
 object not yet placed, so what has no labeled lookalikes still comes up.
 
 The labels only rank; nothing is fit to them, and K and EXPLORE_EVERY are round numbers, not tuned.
+
+The model (every object's scaled features and the labeled pool) takes a few seconds to build, and most of a
+minute after a restart. It is rebuilt only when labels change, in the background, while the last one keeps
+answering. An object fetched since the last build (the vetter fetches the next few all the time) is placed with
+that build's scaling, so the object on screen never waits for a rebuild.
 """
 
 import math
@@ -32,8 +37,8 @@ EXPLORE_EVERY = 10
 SORTS = ("transient", "far", "mixed")
 CHUNK = 1000  # query rows per distance block, to keep memory flat
 
-_lock = threading.Lock()
-_memo = {}
+_lock = threading.Lock()   # one build at a time
+_memo = {}                 # the latest build, replaced whole by the next (never changed in place)
 
 
 def distance_block(Q, R):
@@ -74,38 +79,100 @@ def entropy(classes):
 
 
 def _state():
-    """What the memo depends on: the labels and the cached ANTARES payloads features come from."""
+    """What the model depends on: the labels. Newly cached objects don't change who the labeled neighbors are."""
     lab = db.query("SELECT COUNT(*) n, MAX(id) m FROM labels")[0]
-    ant = db.query("SELECT COUNT(*) n, MAX(fetched_at) m FROM cache WHERE kind = 'antares'")[0]
-    return lab["n"], lab["m"], ant["n"], ant["m"]
+    return lab["n"], lab["m"]
 
 
-def _model():
-    """The feature matrix, the labeled pool, and labeled objects' own mean distance to their K nearest (sorted),
-    rebuilt when labels or cached payloads change."""
-    key = _state()
-    with _lock:
-        if _memo.get("key") == key:
-            return _memo
-        m = similar.build(truth="final", all_sources=True, survey="both")
-        ids, X, labels = m["ids"], m["X"], m["labels"]
-        ref = np.array([i for i, oid in enumerate(ids) if oid in labels], dtype=int)
-        ref_labels = [labels[ids[i]] for i in ref]
-        transient = np.array([is_target(l, {"transient"}, include_alt=True) for l in ref_labels])
-        klass = [l["klass"] for l in ref_labels]
-        _, d = nearest(X[ref], X[ref], self_cols=np.arange(len(ref))) if len(ref) else (None, np.zeros((0, 0)))
-        own = _mean_finite(d)
-        own = np.sort(own[np.isfinite(own)])
-        _memo.clear()
-        _memo.update(key=key, ids=ids, row={oid: i for i, oid in enumerate(ids)}, X=X, ref=ref, transient=transient,
-                     klass=klass, base=float(transient.mean()) if len(ref) else 0.0, own=own,
-                     n_classes=len(set(klass)))
+def _model(wait=True):
+    """The latest build. When labels have changed since, a rebuild starts in the background and this one answers
+    meanwhile; only before the first build is there nothing to answer with: then wait for it, or None."""
+    if not _memo:
+        if not wait:
+            warm()
+            return None
+        with _lock:
+            if not _memo:
+                _build(_state())
         return _memo
+    key = _state()
+    if _memo["key"] != key:
+        warm()
+    return _memo
+
+
+def _build(key):
+    """The feature matrix, the labeled pool, labeled objects' own mean distance to their K nearest (sorted), and
+    each column's scaling, to place objects fetched after it."""
+    m = similar.build(truth="final", all_sources=True, survey="both")
+    ids, X, labels = m["ids"], m["X"], m["labels"]
+    ref = np.array([i for i, oid in enumerate(ids) if oid in labels], dtype=int)
+    ref_labels = [labels[ids[i]] for i in ref]
+    transient = np.array([is_target(l, {"transient"}, include_alt=True) for l in ref_labels])
+    klass = [l["klass"] for l in ref_labels]
+    _, d = nearest(X[ref], X[ref], self_cols=np.arange(len(ref))) if len(ref) else (None, np.zeros((0, 0)))
+    own = _mean_finite(d)
+    own = np.sort(own[np.isfinite(own)])
+    new = dict(key=key, ids=ids, row={oid: i for i, oid in enumerate(ids)}, X=X, ref=ref, transient=transient,
+               klass=klass, base=float(transient.mean()) if len(ref) else 0.0, own=own,
+               n_classes=len(set(klass)), scaling=_scaling(m),
+               extra={})  # object_id -> (antares fetched_at, scaled row) for objects placed after the build
+    global _memo
+    _memo = new  # one step: a reader has the old build or the new one, never half of it
+
+
+def _scaling(m):
+    """(feature name, transform, median, spread) per column of a build, as similar.scale computed them."""
+    by_name = {f[0]: f for f in similar.FEATURES}
+    out = []
+    for c in m["columns"]:
+        name, _, t, _ = by_name[c["name"]]
+        col = np.array([similar._value(m["raw"][oid], name, t) for oid in m["ids"]], dtype=float)
+        present = col[~np.isnan(col)]
+        q1, q3 = np.percentile(present, [25, 75])
+        out.append((name, t, float(np.median(present)), float((q3 - q1) / 1.349 or present.std())))
+    return out
+
+
+def _place(object_ids, m):
+    """Scaled rows for objects not in build m, from their cached features (rows of NaN for those without)."""
+    stamps = {r["object_id"]: r["fetched_at"] for r in db.query(
+        f"SELECT object_id, fetched_at FROM cache WHERE kind = 'antares' AND object_id IN ({','.join('?' * len(object_ids))})",
+        tuple(object_ids))}
+    extra = m["extra"]
+    todo = [oid for oid in object_ids if extra.get(oid, (None,))[0] != stamps.get(oid)]
+    raw = similar._raw(todo) if todo else {}
+    for oid in todo:
+        r = raw.get(oid)
+        row = np.full(len(m["scaling"]), np.nan)
+        if r:
+            for j, (name, t, med, spread) in enumerate(m["scaling"]):
+                v = similar._value(r, name, t)
+                if v is not None:
+                    row[j] = np.clip((v - med) / spread, -similar.CLIP, similar.CLIP)
+        extra[oid] = (stamps.get(oid), row)
+    return np.array([extra[oid][1] for oid in object_ids]).reshape(len(object_ids), len(m["scaling"]))
+
+
+_building = threading.Event()
 
 
 def warm():
-    """Build the model in the background, so the first sorted haystack doesn't wait for every object's features."""
-    threading.Thread(target=_model, daemon=True).start()
+    """Build (or rebuild) the model in the background, unless that's already going."""
+    if _building.is_set():
+        return
+    _building.set()
+
+    def run():
+        try:
+            with _lock:
+                key = _state()
+                if _memo.get("key") != key:
+                    _build(key)
+        finally:
+            _building.clear()
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def _mean_finite(d):
@@ -113,19 +180,23 @@ def _mean_finite(d):
         return np.array([row[np.isfinite(row)].mean() if np.isfinite(row).any() else np.inf for row in d])
 
 
-def scores(object_ids):
+def scores(object_ids, wait=True):
     """{object_id: {"k", "n_transient", "lift", "far", "mixed", "classes", "neighbors"}} for the objects with
     features; neighbors are (pool position, distance) pairs, nearest first. Objects without any labeled
-    neighbor sharing enough features are left out."""
-    m = _model()
-    rows = [m["row"][oid] for oid in object_ids if oid in m["row"]]
-    if not rows or not len(m["ref"]):
+    neighbor sharing enough features are left out. Without wait, {} before the first build is done."""
+    m = _model(wait)
+    if m is None or not object_ids or not len(m["ref"]):
         return {}
     pos = {r: p for p, r in enumerate(m["ref"])}
-    idx, dist = nearest(m["X"][rows], m["X"][m["ref"]], self_cols=np.array([pos.get(r, -1) for r in rows]))
+    known = [oid for oid in object_ids if oid in m["row"]]
+    new = [oid for oid in object_ids if oid not in m["row"]]
+    Q = np.vstack([m["X"][[m["row"][oid] for oid in known]], _place(new, m)]) if new else m["X"][[m["row"][oid] for oid in known]]
+    order_ids = known + new
+    self_cols = np.array([pos.get(m["row"][oid], -1) for oid in known] + [-1] * len(new))
+    idx, dist = nearest(Q, m["X"][m["ref"]], self_cols=self_cols)
     max_h = math.log(min(K, m["n_classes"])) if min(K, m["n_classes"]) > 1 else 1.0
     out = {}
-    for r, ii, dd in zip(rows, idx, dist):
+    for oid, ii, dd in zip(order_ids, idx, dist):
         ok = np.isfinite(dd)
         if not ok.any():
             continue
@@ -133,7 +204,7 @@ def scores(object_ids):
         n_t = int(m["transient"][ii].sum())
         classes = [m["klass"][j] for j in ii]
         share = n_t / len(ii)
-        out[m["ids"][r]] = {
+        out[oid] = {
             "k": len(ii), "n_transient": n_t,
             "lift": share / m["base"] if m["base"] else None,
             "far": float(np.searchsorted(m["own"], dd.mean()) / len(m["own"])) if len(m["own"]) else None,
@@ -175,11 +246,14 @@ def order(object_ids, sort):
 
 def explain(object_id):
     """One object's neighborhood for the vetting page: the three numbers, its K nearest labeled objects with their
-    labels and TNS names, and the pool it was compared with. None without features or labeled neighbors."""
-    s = scores([object_id]).get(object_id)
+    labels and TNS names, and the pool it was compared with. None without features or labeled neighbors;
+    {"building": True} while the first build (after a restart) is still going, rather than waiting for it."""
+    m = _model(wait=False)
+    if m is None:
+        return {"building": True}
+    s = scores([object_id], wait=False).get(object_id)
     if not s:
         return None
-    m = _model()
     matched = tns.cached()
     neighbors = []
     for j, d in s["neighbors"]:
