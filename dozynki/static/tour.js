@@ -421,6 +421,11 @@ const Tour = (() => {
     menu.querySelector("button")?.focus();
   }
 
+  // The header keeps room on the right for Help and the profile link (style.css): as much as they take, no more.
+  const corner = btn?.parentElement;
+  if (corner && window.ResizeObserver)
+    new ResizeObserver(() => corner.parentElement.style.setProperty("--corner", `${Math.ceil(corner.offsetWidth)}px`)).observe(corner);
+
   if (btn) {
     btn.onclick = (e) => { e.stopPropagation(); menu ? closeMenu() : openMenu(); };
     document.addEventListener("click", (e) => { if (menu && !menu.contains(e.target)) closeMenu(); });

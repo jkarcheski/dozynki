@@ -1,5 +1,5 @@
 /* Guided tours (tour.js): the Help button and menu in the header, the highlight, the popover and the first-visit offer. */
-header > .corner .help-btn { font-size: 13px; padding: 4px 10px; }
+header > .corner .help-btn { font-size: 16px; padding: 5px 12px; } /* 1.25x, like the rest of the bar */
 header > .corner .help-btn[aria-expanded="true"] { background: var(--chip); }
 .help-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 6; min-width: 190px; display: flex; flex-direction: column;
   padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 4px 14px rgb(0 0 0 / .15); }
