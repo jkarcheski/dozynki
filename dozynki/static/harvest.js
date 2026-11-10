@@ -340,11 +340,13 @@ const Harvest = (() => {
     }
     const svg = `<svg viewBox="0 0 400 190" aria-hidden="true">
       <path class="ground" d="M0 178 Q200 172 400 178 V190 H0 Z"/>
+      <!-- the needle is clipped at the ground, so it rises out of the stack instead of hanging below it -->
+      <defs><clipPath id="needle-ground"><rect x="-200" y="-400" width="400" height="400"/></clipPath></defs>
       <g transform="translate(200 178)">
-        <g class="needle-rise"><g transform="rotate(18)">
+        <g clip-path="url(#needle-ground)"><g class="needle-rise"><g transform="rotate(18)">
           <path class="needle-shaft" d="M0 0 L2 -112 Q0 -116 -2 -112 Z"/><ellipse class="needle-eye" cx="0" cy="-104" rx=".8" ry="4"/>
           <g transform="translate(0 -114)"><path class="sparkle" d="M0 -14 L3 -3 L14 0 L3 3 L0 14 L-3 3 L-14 0 L-3 -3 Z"/></g>
-        </g></g>
+        </g></g></g>
         <g transform="scale(1.3)"><g class="rummage">${haystack()}</g></g>
         <g class="flying" transform="translate(0 -88)">${straw}</g>
       </g>
