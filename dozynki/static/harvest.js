@@ -55,14 +55,19 @@ const Harvest = (() => {
     return `<path class="dome" d="M-50 0 C-48 -40 -28 -70 0 -72 C28 -70 48 -40 50 0 Z"/><g class="straw">${straw}${tufts}</g>`;
   }
 
+  const spokes = (r) => `<path d="M${-r} 0 H${r} M0 ${-r} V${r} M${-r * .7} ${-r * .7} L${r * .7} ${r * .7} M${-r * .7} ${r * .7} L${r * .7} ${-r * .7}"/>`;
+
   function tractor() {
-    const spokes = (r) => `<path d="M${-r} 0 H${r} M0 ${-r} V${r} M${-r * .7} ${-r * .7} L${r * .7} ${r * .7} M${-r * .7} ${r * .7} L${r * .7} ${-r * .7}"/>`;
     return `<g class="wagon">
         <path class="dome" d="M-74 -22 C-72 -38 -60 -46 -50 -46 C-40 -46 -28 -38 -26 -22 Z"/>
         <rect x="-76" y="-24" width="52" height="12" rx="2"/><path class="hitch" d="M-24 -16 H-12"/>
         <g transform="translate(-50 -6)"><g class="wheel"><circle r="7"/>${spokes(6)}</g></g>
-      </g>
-      <g class="tractor-body">
+      </g>${tractorBody()}`;
+  }
+
+  // The tractor without its wagon: in the reaping overlay and in loading().
+  function tractorBody() {
+    return `<g class="tractor-body">
         <path class="puff" d="M24 -44 a4 4 0 1 1 0.1 0"/><path class="puff p2" d="M24 -44 a4 4 0 1 1 0.1 0"/>
         <rect class="pipe" x="22" y="-42" width="3" height="14"/>
         <rect class="paint" x="-12" y="-28" width="44" height="16" rx="3"/>
@@ -71,6 +76,14 @@ const Harvest = (() => {
         <g transform="translate(-2 -14)"><g class="wheel big"><circle r="14"/>${spokes(12)}<circle class="hub" r="4"/></g></g>
         <g transform="translate(26 -8)"><g class="wheel"><circle r="8"/>${spokes(7)}<circle class="hub" r="2.5"/></g></g>
       </g>`;
+  }
+
+  // A loading message with the tractor chugging along on the spot, puffing smoke. `html` is shown as is, so escape
+  // anything from outside first. small: a single line, for a panel (cutouts) rather than a whole card.
+  function loading(html, small = false) {
+    return `<div class="loading tractor-load${small ? " small" : ""}" role="status">`
+      + `<svg viewBox="-22 -72 62 76" aria-hidden="true"><path class="road" d="M-22 1 H40"/><g class="chug">${tractorBody()}</g></svg>`
+      + `<span>${html}</span></div>`;
   }
 
   // ---------- landscape ----------
@@ -325,5 +338,5 @@ const Harvest = (() => {
     return overlay(`needle${rare ? " rare" : ""}${calm() ? " still" : ""}`, svg, caption, rare ? 6000 : 4800);
   }
 
-  return { field, mountStack, useStack, setStack, reap, needle };
+  return { field, mountStack, useStack, setStack, reap, needle, loading };
 })();

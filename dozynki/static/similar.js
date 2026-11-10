@@ -344,6 +344,14 @@ async function init() {
     return null;
   };
   await load();
+  // A link to an object outside the remembered population (the help menu's example alerts, mostly TNS objects that
+  // aren't in the random sample) widens it to everything queued, so the object is on the map with its neighbors.
+  if (fromUrl && DATA && !DATA.objects.some((o) => o.object_id === fromUrl) && !state.all_sources) {
+    Object.assign(state, { all_sources: true, object_list: "", vetted: "", selected: fromUrl });
+    $("#population").value = "all";
+    await load();
+    if (state.selected === fromUrl) toast(`${fromUrl} isn't in the random sample, so the map shows everything queued`, 6000);
+  }
   $("#map").on("plotly_click", (ev) => select(ev.points[0]?.customdata));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
 }

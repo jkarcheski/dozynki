@@ -1,9 +1,9 @@
 """Export the training set.
 
 Writes to exports/<timestamp>/:
-  labels.parquet / .csv     every label row (blind and revealed phases)
-  objects.parquet / .csv    one row per object: final label + blind label + broker summaries
-  lightcurves.parquet       object_id -> normalized photometry (JSON), as seen when labeled
+  labels.csv          every label row (blind and revealed phases)
+  objects.csv         one row per object: final label + blind label + broker summaries
+  lightcurves.jsonl   one line per object: object_id, label and its normalized photometry, as seen when labeled
 
 Broker classifications are kept in their own columns (prefixed broker_) so they
 can be used as features or for bias checks, never mixed into the label.
@@ -59,7 +59,6 @@ def run():
     labels["possibly_real"] = labels["all_classes"].map(lambda ks: any(CLASS_BY_KEY.get(k, {}).get("real") for k in ks))
     labels["possibly_transient"] = labels["all_classes"].map(lambda ks: any(CLASS_BY_KEY.get(k, {}).get("transient") for k in ks))
     labels["all_classes"] = labels["all_classes"].map(json.dumps)
-    labels.to_parquet(out_dir / "labels.parquet", index=False)
     labels.to_csv(out_dir / "labels.csv", index=False)
 
     final = labels.groupby("object_id").tail(1).set_index("object_id")
@@ -105,12 +104,13 @@ def run():
             **_broker_summary(raw),
         }
         objects.append(rec)
-        curves.append({"object_id": oid, "label": row["klass"], "points": json.dumps(ev["points"])})
+        curves.append({"object_id": oid, "label": row["klass"], "points": ev["points"]})
 
     objs = pd.DataFrame(objects)
-    objs.to_parquet(out_dir / "objects.parquet", index=False)
     objs.to_csv(out_dir / "objects.csv", index=False)
-    pd.DataFrame(curves).to_parquet(out_dir / "lightcurves.parquet", index=False)
+    with open(out_dir / "lightcurves.jsonl", "w") as f:
+        for c in curves:
+            f.write(json.dumps(c, default=str) + "\n")
     return {"dir": str(out_dir), "n_labels": len(labels), "n_objects": len(objs)}
 
 

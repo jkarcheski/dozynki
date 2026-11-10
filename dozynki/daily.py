@@ -1,11 +1,12 @@
 """Daily jobs: each morning, the night just gone through your saved filters, a recheck of your watchlist,
 and ALeRCE's new high-probability supernovae, summed up in one report ("12 new objects to vet").
 
-The report is kept per labeler (daily_reports) for the Daily page and the tab's unread count, emailed to
-the labeler's address in DOZYNKI_REPORT_EMAIL and posted to the Slack webhook they entered (slack.py), if set.
-Email addresses stay in .env, never in the database: no private information is saved. A scheduler thread in the
+The report is kept per labeler (daily_reports) for the Jobs page and the tab's unread count, and posted to the
+Slack webhook they entered (slack.py), if set. Reports are not emailed: that would mean keeping labelers' email
+addresses, which are private information. A scheduler thread in the
 server starts each labeler's jobs once their time of day (server's local time) has passed and the night has no report yet;
-`python -m dozynki.daily` runs them now, from a terminal or a cron job.
+`python -m dozynki.daily` runs them now, from a terminal or a cron job. The same thread clears old cached
+fetches every few hours (db.prune_cache, DOZYNKI_CACHE_DAYS).
 
 "Last night" is the latest Rubin night that has ended: dayObs D once it is past 11:00 UTC on D+1
 (dawn at Cerro Pachón is before then all year), though its noon-to-noon window runs an hour longer.
@@ -22,9 +23,9 @@ from urllib.parse import urlparse
 
 import requests
 
-from . import achievements, assemble, db, lists, mail, nightrun, screen, slack, sources
+from . import assemble, db, lists, nights, nightrun, screen, slack, sources
 from .brokers import alerce, antares
-from .config import BASE_URL, LABELER, REPORT_EMAILS
+from .config import BASE_URL, CACHE_DAYS, LABELER
 
 DEFAULTS = {
     "enabled": False,
@@ -36,7 +37,6 @@ DEFAULTS = {
     "sn_min_det": 2,          # one detection is mostly what the stamp classifier saw on one image
     "sn_days": 3,             # first detected within this many nights, so a second detection a night later still counts
     "sn_max": 200,            # most probable new ones added to the list per day
-    "email": True,
     "slack": True,            # post to the labeler's Slack webhook, if it has one
 }
 SN_CLASSIFIER = "stamp_classifier_rubin_beta_20260421"  # ALeRCE's newest LSST classifier with an SN class
@@ -83,13 +83,8 @@ def save_settings(labeler, config):
     return settings(labeler)
 
 
-def emails(labeler):
-    """Whether this labeler's reports can be emailed: their address is only in .env (DOZYNKI_REPORT_EMAIL)."""
-    return labeler.lower() in REPORT_EMAILS
-
-
 def posts(labeler):
-    """Whether this labeler's reports can go to Slack: a webhook entered on the Daily page, or theirs in .env."""
+    """Whether this labeler's reports can go to Slack: a webhook entered on the Jobs page, or theirs in .env."""
     return slack.where(labeler) is not None
 
 
@@ -147,7 +142,7 @@ def filter_job(labeler, night, name):
     screen.start()  # resumes after a restart
     deadline = time.time() + SCREEN_WAIT
     while True:
-        counts = next(r for r in achievements.night_runs(labeler, name) if r["id"] == run["id"])
+        counts = next(r for r in nights.night_runs(labeler, name) if r["id"] == run["id"])
         if not counts["screening"] or time.time() > deadline:
             break
         time.sleep(POLL)
@@ -281,7 +276,7 @@ def _jobs(labeler, night, cfg, report, redo=None):
     return headline(report)
 
 
-def run(labeler, night=None, email=True, report_id=None):
+def run(labeler, night=None, post=True, report_id=None):
     """Run the labeler's jobs for a night (default: last night) and store the report; returns its id."""
     cfg = settings(labeler)
     night = night or last_night()
@@ -291,18 +286,9 @@ def run(labeler, night=None, email=True, report_id=None):
     report = {"night": night}
     try:
         title = _jobs(labeler, night, cfg, report)
-        emailed = None
-        if email and cfg["email"] and emails(labeler):
-            try:
-                if not mail.configured():
-                    raise RuntimeError("no DOZYNKI_SMTP_HOST")
-                mail.send(REPORT_EMAILS[labeler.lower()], f"DOZYNKI: {title}", email_body(title, report))
-                emailed = "sent"
-            except Exception as e:
-                emailed = f"not sent: {_why(e)}"
-        slacked = send_slack(labeler, title, report) if email and cfg["slack"] and posts(labeler) else None
-        db.execute("UPDATE daily_reports SET state = 'done', headline = ?, report = ?, emailed = ?, slacked = ?, "
-                   "finished_at = ? WHERE id = ?", (title, json.dumps(report), emailed, slacked, db.now(), report_id))
+        slacked = send_slack(labeler, title, report) if post and cfg["slack"] and posts(labeler) else None
+        db.execute("UPDATE daily_reports SET state = 'done', headline = ?, report = ?, slacked = ?, "
+                   "finished_at = ? WHERE id = ?", (title, json.dumps(report), slacked, db.now(), report_id))
     except Exception as e:
         db.execute("UPDATE daily_reports SET state = 'error', report = ?, error = ?, finished_at = ? WHERE id = ?",
                    (json.dumps(report), _why(e), db.now(), report_id))
@@ -321,7 +307,7 @@ def _rerun(labeler, row, redo):
 
 
 def rerun(labeler, report_id):
-    """Run a report's failed jobs again, in the background, into the same report (not emailed again)."""
+    """Run a report's failed jobs again, in the background, into the same report (not posted again)."""
     rows = db.query("SELECT * FROM daily_reports WHERE id = ? AND labeler = ?", (report_id, labeler))
     if not rows:
         raise KeyError(report_id)
@@ -372,7 +358,8 @@ def run_in_background(labeler, night=None):
     return report_id
 
 
-def email_body(title, report):
+def report_text(title, report):
+    """The report as plain text, with links; its first line is the title."""
     night, lines = report["night"], [title, ""]
     if report.get("n_night") is not None:
         lines.append(f"Night of {night} (Rubin dayObs): {report['n_night']:,} LSST objects alerted.")
@@ -410,18 +397,18 @@ def email_body(title, report):
 
 
 def slack_text(title, report):
-    """The email's text with a bold title; Slack makes the links clickable itself."""
-    return f"*DOZYNKI: {title}*\n" + email_body(title, report).split("\n", 1)[1]
+    """The report's text with a bold title; Slack makes the links clickable itself."""
+    return f"*DOZYNKI: {title}*\n" + report_text(title, report).split("\n", 1)[1]
 
 
 def post_report(labeler, report_id):
-    """Post a stored report to the labeler's Slack channel now (the Daily page's "Send to Slack")."""
+    """Post a stored report to the labeler's Slack channel now (the Jobs page's "Send to Slack")."""
     rows = db.query("SELECT headline, report FROM daily_reports WHERE id = ? AND labeler = ? AND state = 'done'",
                     (report_id, labeler))
     if not rows:
         raise KeyError(report_id)
     if not posts(labeler):
-        raise ValueError("no Slack webhook: enter yours on the Daily page")
+        raise ValueError("no Slack webhook: enter yours on the Jobs page")
     result = send_slack(labeler, rows[0]["headline"], json.loads(rows[0]["report"]))
     db.execute("UPDATE daily_reports SET slacked = ? WHERE id = ?", (result, report_id))
     return result
@@ -464,8 +451,25 @@ def due(now=None):
     return out
 
 
+PRUNE_EVERY = 6 * 3600  # seconds between cache clean-ups (db.prune_cache)
+
+
+def _prune_cache():
+    from . import examples
+    try:
+        n = db.prune_cache(CACHE_DAYS, examples.pick_ids())
+        if n:
+            print(f"[cache] dropped {n} cached fetches older than {CACHE_DAYS:g} days")
+    except Exception as e:
+        print(f"[cache] clean-up failed: {type(e).__name__}: {e}")
+
+
 def _schedule():
+    next_prune = 0.0  # at start, then every PRUNE_EVERY
     while True:
+        if CACHE_DAYS and time.monotonic() >= next_prune:
+            _prune_cache()
+            next_prune = time.monotonic() + PRUNE_EVERY
         for labeler in due():
             try:
                 night = last_night()
@@ -483,18 +487,16 @@ def start_scheduler():
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Run the daily jobs now and store (and email) the report.")
+    parser = argparse.ArgumentParser(description="Run the daily jobs now and store (and post to Slack) the report.")
     parser.add_argument("--labeler", default=LABELER)
     parser.add_argument("--night", help="Rubin dayObs, YYYY-MM-DD (default: last night)")
-    parser.add_argument("--no-email", action="store_true", help="neither email nor post to Slack")
+    parser.add_argument("--no-slack", action="store_true", help="don't post the report to Slack")
     args = parser.parse_args(argv)
-    report_id = run(args.labeler, args.night, email=not args.no_email)
+    report_id = run(args.labeler, args.night, post=not args.no_slack)
     r = reports(args.labeler, 1)[0]
     print(r["headline"] or r["error"])
     if r["report"] and r["state"] == "done":
-        print(email_body(r["headline"], r["report"]))
-    if r["emailed"]:
-        print(f"email: {r['emailed']}")
+        print(report_text(r["headline"], r["report"]))
     if r["slacked"]:
         print(f"Slack: {r['slacked']}")
     return report_id

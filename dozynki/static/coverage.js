@@ -17,8 +17,8 @@
   ];
   const step = (share) => (share >= 1 ? 4 : STEPS.findIndex((s) => share < s.max));
   const SURVEY_KEY = "dozynki.coverage.survey";
-  const HINTS = { lsst: "LSST objects by the Rubin night of their first ANTARES alert · hover a night",
-    ztf: "ZTF objects by the UTC night of their first ANTARES alert · hover a night" };
+  const HINTS = { lsst: "LSST objects by the Rubin night of their first ANTARES alert",
+    ztf: "ZTF objects by the UTC night of their first ANTARES alert" };
   let survey = "lsst", timer = null;
   try { if (localStorage.getItem(SURVEY_KEY) === "ztf") survey = "ztf"; } catch {}
   const NAME = () => survey.toUpperCase();

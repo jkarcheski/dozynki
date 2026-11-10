@@ -1,8 +1,8 @@
 """TNS through ANTARES: its match of LSST loci to TNS public objects, as a classification and an object list.
 
 ANTARES matches every locus against its own copy of TNS public objects (antares.tns_matches), so nothing
-here downloads TNS. An object's matches are cached as kind "tns" (achievements.tns_for, check_tns, and
-build_list below). tns_class() maps a TNS type onto the DOZYNKI taxonomy (labels.py): a class and, for
+here downloads TNS. An object's matches are cached as kind "tns" (tns_for, check_tns and build_list
+below). tns_class() maps a TNS type onto the DOZYNKI taxonomy (labels.py): a class and, for
 transients, a subclass. Most TNS objects are never classified ("AT" names with no type); those map to nothing.
 
 build_list() makes an object list (lists.py) of the LSST loci ANTARES matched to TNS, or only the
@@ -153,3 +153,30 @@ def _build(classified_only):
         _state.update(phase="error", error=f"{type(e).__name__}: {e}")
     finally:
         _state["running"] = False
+
+
+def tns_for(object_id, locus_id):
+    """Fetch and cache the object's TNS matches; [] when it has none."""
+    matches = antares.tns_matches(locus_id)
+    db.cache_put(object_id, "tns", matches)
+    return matches
+
+
+def check_tns():
+    """Re-check TNS for every object anyone labeled transient (primary class), and every labeled object whose
+    ANTARES locus lists a TNS match (for the compare page's TNS source, tns.py)."""
+    rows = db.query("SELECT q.object_id, q.antares_locus, MAX(l.klass = 'transient') transient "
+                    "FROM queue q JOIN labels l USING (object_id) GROUP BY q.object_id")
+    rows = [r for r in rows if r["transient"] or listed((db.cache_get(r["object_id"], "antares") or {}).get("data"))]
+    errors = {}
+
+    def one(r):
+        try:
+            return bool(tns_for(r["object_id"], r["antares_locus"]))
+        except Exception as e:
+            errors[r["object_id"]] = f"{type(e).__name__}: {e}"
+            return False
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        matched = sum(pool.map(one, rows))
+    return {"checked": len(rows) - len(errors), "matched": matched, "errors": errors, "checked_at": db.now()}

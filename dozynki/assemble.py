@@ -121,7 +121,7 @@ def _archival_failed(object_id):
 
 def tns_matches(object_id, ant):
     """The object's TNS matches, nearest first: its cached TNS match, fetched (and cached, as
-    achievements.tns_for does) when ANTARES lists one that isn't cached yet."""
+    tns.tns_for does) when ANTARES lists one that isn't cached yet."""
     from .tns import listed  # tns imports this module
     hit = db.cache_get(object_id, "tns")
     if hit is None and listed(ant):

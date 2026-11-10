@@ -76,3 +76,12 @@ button.t-node:not(:disabled):hover, .t-node.open { border-color: var(--accent); 
 .wiz-save label { display: inline-flex; gap: 6px; align-items: center; }
 .wiz-save .grow { flex: 1; min-width: 200px; }
 .wiz-save .grow input { flex: 1; }
+
+/* How much each step rejects: a rejected box in the decision tree is shaded by the share of the objects reaching it
+   that it rejects; Per step cells get a bar as long as their share (red: targets lost, green: the rest rejected). */
+.t-node.rej:not(:disabled) { background: color-mix(in srgb, var(--warn) calc(var(--f) * 0.45), var(--card)); }
+.t-node.rej.open { background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+td.share { background: linear-gradient(to left, var(--bar) var(--f), transparent var(--f)); }
+td.share.lose { --bar: color-mix(in srgb, var(--warn) 30%, transparent); }
+td.share.cut { --bar: color-mix(in srgb, var(--ok) 30%, transparent); }
+#steps th { vertical-align: bottom; }

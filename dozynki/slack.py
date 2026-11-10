@@ -1,6 +1,6 @@
 """Posting to a Slack channel through an incoming webhook (daily reports, daily.py).
 
-Each labeler enters their channel's webhook on the Daily page. A webhook lets anyone who has it post to the
+Each labeler enters their channel's webhook on the Jobs page. A webhook lets anyone who has it post to the
 channel, so it is stored encrypted, like YSE PZ passwords (brokers/yse.py): a copy of the database alone doesn't
 reveal it, but anyone who can read the data directory can. DOZYNKI_SLACK_WEBHOOK in .env still works for a
 labeler who hasn't entered one.

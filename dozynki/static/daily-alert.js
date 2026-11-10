@@ -35,7 +35,7 @@
   }
 
   function changed() {
-    window.dispatchEvent(new Event("daily:changed"));  // the Daily page reloads its reports
+    window.dispatchEvent(new Event("daily:changed"));  // the Jobs page reloads its reports
   }
 
   function failed(a) {

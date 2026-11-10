@@ -88,8 +88,15 @@
 .wheel circle { fill: var(--tire); }
 .wheel path { stroke: #777; stroke-width: 1.2; }
 .wheel .hub { fill: var(--sun); }
-.tractor-run .wheel { animation: roll .5s linear infinite; }
-.tractor-run .wheel.big { animation-duration: .9s; }
+/* The wheels turn with the same timing and easing as the drive, so they slow and stop as it parks at the stack:
+   920 units of road over each wheel's circumference (2πr: 14 big, 8 front, 7 wagon). */
+.tractor-run .wheel { animation: 1.7s 1.3s cubic-bezier(.4, 0, .4, 1) both; }
+.tractor-run .wheel.big { animation-name: roll-big; }
+.tractor-run .tractor-body .wheel:not(.big) { animation-name: roll-front; }
+.tractor-run .wagon .wheel { animation-name: roll-wagon; }
+@keyframes roll-big { to { transform: rotate(3765deg); } }
+@keyframes roll-front { to { transform: rotate(6589deg); } }
+@keyframes roll-wagon { to { transform: rotate(7530deg); } }
 @keyframes roll { to { transform: rotate(360deg); } }
 .puff { fill: #9a9aa2; opacity: 0; transform-box: fill-box; transform-origin: center; animation: puff 1s ease-out infinite; }
 .puff.p2 { animation-delay: .5s; }
@@ -115,7 +122,20 @@
 @keyframes sparkle { 0% { transform: scale(0) rotate(0); opacity: 0; } 30% { transform: scale(1.2) rotate(45deg); opacity: 1; }
   100% { transform: scale(0) rotate(90deg); opacity: 0; } }
 
+/* Loading (Harvest.loading): the tractor chugs on the spot, wheels turning, smoke puffing, the road rolling by */
+.tractor-load { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.tractor-load svg { width: 64px; height: auto; overflow: visible; }
+.tractor-load.small { flex-direction: row; justify-content: flex-start; padding: 4px 0; gap: 6px; }
+.tractor-load.small svg { width: 26px; }
+.tractor-load .chug { animation: chug .3s ease-in-out infinite alternate; }
+@keyframes chug { to { transform: translateY(-1.2px); } }
+.tractor-load .wheel { animation: roll 1.1s linear infinite; }
+.tractor-load .wheel:not(.big) { animation-duration: .65s; }
+.tractor-load .road { stroke: var(--soil); stroke-width: 2; stroke-dasharray: 6 5; animation: road .5s linear infinite; }
+@keyframes road { to { stroke-dashoffset: 11; } }
+
 @media (prefers-reduced-motion: reduce) {
+  .tractor-load * { animation: none !important; }
   .harvest-field *, .haystack *, .harvest-overlay, .harvest-overlay * { animation: none !important; transition: none !important; }
   .needle .needle-rise { transform: translateY(-62px); }
   .needle .sparkle { opacity: 1; }

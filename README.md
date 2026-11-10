@@ -285,25 +285,23 @@ objects are left out and counted). Nothing is stored. Code lives in `dozynki/com
 
 ## Daily reports
 
-`http://127.0.0.1:8765/daily` (or the "Daily" tab) sets up jobs that run every day at a time you pick, on last
+`http://127.0.0.1:8765/daily` (or the "Jobs" tab) sets up jobs that run every day at a time you pick, on last
 night: the latest Rubin night that has ended (dayObs D once it is past 11:00 UTC on D+1). Each run is one report
 whose headline counts what is new to vet, e.g. "12 new objects to vet" or "LSST produced no new alerts last night
-(2026-11-02)". The report shows on the Daily page and the Home page, the tab shows how many reports you haven't
-read, and reports are emailed through the `DOZYNKI_SMTP_*` server to the addresses in `DOZYNKI_REPORT_EMAIL`
-(`handle=address`, comma-separated; a bare address is DOZYNKI_LABELER's) and posted to Slack. Email addresses are
-private information, which DOZYNKI never saves, so they live only in the server's `.env` and the Daily page can't take
-one. For Slack, each labeler pastes their channel's incoming webhook on the Daily page; it is stored encrypted with
+(2026-11-02)". The report shows on the Jobs page and the Home page, the tab shows how many reports you haven't
+read, and reports are posted to Slack. They are not emailed: that would mean keeping labelers' email addresses,
+which are private information. For Slack, each labeler pastes their channel's incoming webhook on the Jobs page; it is stored encrypted with
 the key that encrypts YSE PZ passwords and never sent back to the page (`DOZYNKI_SLACK_WEBHOOK` in `.env`,
 `handle=<webhook URL>`, still works for a labeler who hasn't). A report on Slack shows your DOZYNKI handle (it
-names your ALeRCE SN list), and the Daily page says so next to the Slack option. "Send to
+names your ALeRCE SN list), and the Jobs page says so next to the Slack option. "Send to
 Slack" posts any finished report again. Guests have no daily jobs.
 
-The Jobs card puts the time, email and Slack first, then your jobs, one line each; "Add a job" asks what kind of
+The Jobs card puts the time and Slack first, then your jobs, one line each; "Add a job" asks what kind of
 job to run and shows only that kind's options (`JOBS` in `static/daily.js`).
 
 **When a job can't run** (a broker down, the server stopped mid-run), a pop-up on every page lists what failed,
 with "Rerun failed jobs": only those run again, now, into the same report (not emailed or posted again), and the
-pop-up says how it went. "Dismiss" hides it for that report; failed reports on the Daily page have the same button.
+pop-up says how it went. "Dismiss" hides it for that report; failed reports on the Jobs page have the same button.
 
 - **Saved filters**: the night goes through each one as Filtered mode's "run the whole night" does, unless that night
   has already been run through the same version of the filter, and the report waits (up to 3 hours) for the
@@ -320,8 +318,8 @@ time runs that day's jobs then, and a failed run is tried again after an hour. "
 From a terminal or a cron job, without the server:
 
 ```bash
-.venv/bin/python -m dozynki.daily                     # last night, for DOZYNKI_LABELER (or --labeler <handle>), emailed
-.venv/bin/python -m dozynki.daily --night 2026-11-02 --no-email
+.venv/bin/python -m dozynki.daily                     # last night, for DOZYNKI_LABELER (or --labeler <handle>), posted to Slack
+.venv/bin/python -m dozynki.daily --night 2026-11-02 --no-slack
 ```
 
 Settings are in `daily_settings` and reports in `daily_reports`; code in `dozynki/daily.py`.
@@ -330,11 +328,11 @@ Settings are in `daily_settings` and reports in `daily_reports`; code in `dozynk
 
 The "Export" button (or `python -m dozynki.export`) writes `exports/<timestamp>/`:
 
-- `labels.parquet/csv` – every label row, blind and revealed
-- `objects.parquet/csv` – one row per object: final label, blind label,
+- `labels.csv` – every label row, blind and revealed
+- `objects.csv` – one row per object: final label, blind label,
   `changed_after_reveal`, selection metadata, crossmatch summary, and
   `broker_*` columns kept separate from the label
-- `lightcurves.parquet` – normalized photometry per object
+- `lightcurves.jsonl` – normalized photometry per object, one JSON line each
 
 ## Layout
 

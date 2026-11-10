@@ -2,10 +2,10 @@
 
 const STORE_KEY = "dozynki.filterlab.v1";
 const METRICS = [
-  { key: "completeness", label: "Completeness", hint: "target kept / target", higher: true },
-  { key: "purity", label: "Purity", hint: "target kept / kept", higher: true },
-  { key: "fpr", label: "False-positive rate", hint: "non-target kept / non-target", higher: false },
-  { key: "bogus_leak", label: "Bogus leak", hint: "bogus kept / bogus", higher: false },
+  { key: "completeness", label: "Completeness", hint: "targets kept / all targets", higher: true },
+  { key: "purity", label: "Purity", hint: "targets kept / everything kept", higher: true },
+  { key: "fpr", label: "False-positive rate", hint: "non-targets kept / all non-targets", higher: false },
+  { key: "bogus_leak", label: "Bogus leak", hint: "bogus kept / all bogus", higher: false },
 ];
 // default sweep range per parameter name
 const SWEEP_RANGE = { max_ext: [0, 1], max_chi2: [1, 10], max_ratio: [0.5, 4], min_ratio: [0, 1], min_snr: [5, 30], max_len: [0, 10], max_dist: [0, 5], min_sg: [0, 1], min_beta: [0, 30], max_sep: [0, 5], n: [1, 10], max_frac: [0, 1], max_rms: [0, 2], min_rel: [0, 1], max_p: [0, 1], days: [0, 30], min_b: [0, 30], min_delta: [0, 1] };
@@ -20,6 +20,7 @@ let evalToken = 0;
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const pct = (v) => (v === null || v === undefined ? "—" : v.toFixed(3));
+const percent = (f) => `${f > 0 && f < 0.01 ? "<1" : Math.round(100 * f)}%`;
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 function toast(msg, ms = 3000) {
@@ -215,7 +216,7 @@ function renderMetrics() {
     const base = result.baseline[mt.key], m = result.pipeline_metrics[mt.key];
     const d = base.value !== null && m.value !== null ? m.value - base.value : null;
     const cls = d === null || Math.abs(d) < 1e-9 ? "" : (d > 0) === mt.higher ? "better" : "worse";
-    return `<tr><th title="${esc(mt.hint)}">${mt.label} <span class="ci">${esc(mt.hint)}</span></th>${cell(base)}${cell(m)}
+    return `<tr><th title="${esc(mt.hint)}">${mt.label} <span class="ci">(${esc(mt.hint)})</span></th>${cell(base)}${cell(m)}
       <td class="num ${cls}">${d === null ? "—" : (d >= 0 ? "+" : "") + d.toFixed(3)}</td></tr>`;
   });
   const kept = result.pipeline_metrics.kept, all = result.baseline.kept;
@@ -273,11 +274,19 @@ function renderSteps() {
     const lostT = nT - st.alone.completeness.k, cutN = nN - st.alone.fpr.k;
     const only = Object.entries(st.unique_rejects).filter(([, n]) => n).map(([c, n]) => `${c} ${n}`).join(", ") || "—";
     return `<tr><td>${esc(step)}${st.broker ? '<span class="tag">broker</span>' : ""}</td>
-      <td class="num">${st.no_data}</td><td class="num">${lostT}</td><td class="num">${cutN}</td><td>${esc(only)}</td>
+      <td class="num">${st.no_data}</td>${shareCell(lostT, nT, "lose")}${shareCell(cutN, nN, "cut")}<td>${esc(only)}</td>
       ${cell(st.without_this_step.completeness)}${cell(st.without_this_step.purity)}</tr>`;
   });
-  $("#steps").innerHTML = `<tr><th>step</th><th class="num">no data</th><th class="num">target lost alone</th><th class="num">non-target cut alone</th>
-    <th>only it rejects</th><th class="num">completeness without</th><th class="num">purity without</th></tr>${rows.join("")}`;
+  $("#steps").innerHTML = `<tr><th>step</th><th class="num">no data</th><th class="num">targets lost<br><span class="ci">by this step alone</span></th>
+    <th class="num">non-targets rejected<br><span class="ci">by this step alone</span></th>
+    <th>rejected by no other step</th><th class="num">completeness<br><span class="ci">without this step</span></th>
+    <th class="num">purity<br><span class="ci">without this step</span></th></tr>${rows.join("")}`;
+}
+
+// A count with its share of n, and a bar behind it as long as the share: red for targets lost, green for the rest rejected.
+function shareCell(k, n, kind) {
+  const f = n ? k / n : 0;
+  return `<td class="num share ${kind}" style="--f:${(100 * f).toFixed(1)}%" title="${k} of ${n}">${k} <span class="ci">${n ? percent(f) : "—"}</span></td>`;
 }
 
 // ---------- sweep ----------
@@ -734,7 +743,10 @@ function treeHTML(res, title) {
         <div class="t-node q"><div class="t-q">${esc(nodeText(steps[i]))}${res.steps[k].broker ? '<span class="tag">broker</span>' : ""}</div>
           ${tBar(reach, total)}${noData ? `<div class="hint">${noData} without data pass</div>` : ""}</div>
         <div class="t-yes">yes</div>
-        <button class="t-node leaf rej" data-g="${i}" ${rej.length ? "" : "disabled"}><b>${rej.length}</b> rejected${tBar(rej, total)}
+        <button class="t-node leaf rej" data-g="${i}" ${rej.length ? "" : "disabled"}
+          style="--f:${reach.length ? ((100 * rej.length) / reach.length).toFixed(1) : 0}%"
+          title="rejects ${reach.length ? percent(rej.length / reach.length) : "0%"} of the ${reach.length} objects that reach it"><b>${rej.length}</b> rejected
+          <span class="hint">· ${reach.length ? percent(rej.length / reach.length) : "0%"} of what reaches it</span>${tBar(rej, total)}
           <div class="hint">${esc(classSummary(rej))}</div></button>
       </div>`;
     reach = reach.filter((o) => o.rejected_by !== k);

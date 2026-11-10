@@ -70,8 +70,7 @@ async function init() {
   $("#list-submit").onclick = loadList;
   $("#list-file").onchange = readListFile;
   $("#tns-build").onclick = buildTnsList;
-  $("#tools-hide").onclick = () => setToolbar(true);
-  $("#tools-show").onclick = () => setToolbar(false);
+  $("#tools-toggle").onclick = () => setToolbar(!document.querySelector("header").classList.contains("tools-hidden"));
   try { setToolbar(localStorage.getItem(TOOLBAR_KEY) === "hidden"); } catch {}
   $("#list-delete").onclick = deleteList;
   $("#list-name").onkeydown = (e) => { if (e.key === "Enter") e.preventDefault(); };  // not the dialog's submit
@@ -79,6 +78,7 @@ async function init() {
   $("#xmatch-fill").onclick = fillMissingXmatch;
   $("#export").onclick = doExport;
   $("#commit").onclick = commit;
+  $("#prev").onclick = previous;
   $("#skip").onclick = skip;
   $("#next").onclick = next;
   $("#hostless").onclick = () => setHost({ hostless: true });
@@ -194,6 +194,7 @@ function onKey(e) {
   const f = CFG.flags.find((f) => f.hotkey === e.key);
   if (f) return toggleFlag(f.key);
   if (e.key === "Enter") return commit();
+  if (e.key === "p") return previous();
   if (e.key === "s") return skip();
   if (e.key === "n") return next();
   if (e.key === "h") return setHost({ hostless: true });
@@ -221,7 +222,7 @@ const TOOLBAR_KEY = "dozynki.toolbar";
 // The sampling toolbar and filter bar can be folded away (remembered in this browser); vetting carries on as set.
 function setToolbar(hidden) {
   document.querySelector("header").classList.toggle("tools-hidden", hidden);
-  $("#tools-show").hidden = !hidden;
+  $("#tools-toggle").textContent = hidden ? "Show toolbar ▾" : "Hide toolbar ▴";
   try { localStorage.setItem(TOOLBAR_KEY, hidden ? "hidden" : "shown"); } catch {}
 }
 let mode = { mode: "random", filter: "", list: "" };
@@ -659,7 +660,7 @@ async function next() {
     clearPanels();
     $("#obj-title").textContent = r.n_screening ? "Screening…" : "Queue empty";
     $("#lc").innerHTML = r.n_screening
-      ? `<div class="loading">Screening ${r.n_screening} objects with "${esc(screenName())}"; the first one that passes comes up here.</div>`
+      ? Harvest.loading(`Screening ${r.n_screening} objects with "${esc(screenName())}"; the first one that passes comes up here.`)
       : r.n_pending && filtersActive()
       ? `<div class="loading">No pending objects match the filters (${r.n_pending} pending don't). Sample with these filters, or loosen them.</div>`
       : listName()
@@ -682,17 +683,29 @@ async function skip() {
   next();
 }
 
+// Previous: back through the objects opened in this tab, newest last. Going back to a labeled object
+// shows its label; committing again adds a revision, as revising does anyway.
+const seen = [];
+
+function previous() {
+  if (seen.length < 2) return;
+  seen.pop();
+  loadObject(seen[seen.length - 1]);
+}
+
 // ---------- object ----------
 
 let loadToken = 0;
 
-const clearPanels = () => ["#cutouts", "#point-detail", "#xmatch", "#opinions", "#obj-links", "#field", "#field-legend", "#astro", "#astro-info", "#astro-flag"]
+const clearPanels = () => ["#cutouts", "#point-detail", "#xmatch", "#opinions", "#obj-links", "#obj-pos", "#field", "#field-legend", "#astro", "#astro-info", "#astro-flag"]
   .forEach((s) => ($(s).innerHTML = ""));
 
 async function loadObject(oid, alias = "") {
   window.scrollTo({ top: 0 }); // each new target starts at the cutouts
+  if (seen[seen.length - 1] !== oid) seen.push(oid);
+  $("#prev").disabled = seen.length < 2;
   $("#obj-title").textContent = `LSST ${oid}${alias ? ` · ${alias}` : ""}`;
-  $("#lc").innerHTML = `<div class="loading">Fetching the light curve from ANTARES…</div>`;
+  $("#lc").innerHTML = Harvest.loading("Fetching the light curve from ANTARES…");
   clearPanels();
   renderPending([]);
   form = blankForm();
@@ -740,8 +753,8 @@ function renderPending(pending, error) {
   el.hidden = !pending.length;
   el.className = error ? "pending-note err" : "pending-note";
   el.textContent = !pending.length ? ""
-    : error ? `Couldn't load ${pending.join(", ")}: ${error}. Reload the object to try again.`
-    : `Still loading ${pending.join(", ")}. Points, crossmatches and hosts may still appear: a label committed now is made without them.`;
+    : error ? `Couldn't load ${pending.join(", ")}: ${error}. Reload to try again.`
+    : `Still loading ${pending.join(", ")}. A label committed now won't include it.`;
 }
 
 // Render an object's data: first from the quick response, then again as each other source arrives (first = false),
@@ -773,8 +786,8 @@ function showObject(data, first) {
     `<a target="_blank" href="https://www.legacysurvey.org/viewer?ra=${ev.ra}&dec=${ev.dec}&layer=ls-dr10&zoom=16&mark=${ev.ra},${ev.dec}">LS viewer</a>`,
     // labeled without the transient's name, which the blind pass doesn't show; the page itself has YSE PZ's class
     ev.yse_url ? `<a target="_blank" href="${esc(ev.yse_url)}" title="Its YSE PZ page shows YSE PZ's classification">YSE PZ</a>` : "",
-    `<span class="muted">${fmt(ev.ra, 5)}, ${fmt(ev.dec, 5)} · queued via ${esc(cur.queue.source)}</span>`,
   ].join("");
+  $("#obj-pos").innerHTML = `${fmt(ev.ra, 5)}, ${fmt(ev.dec, 5)} <span class="muted">· queued via ${esc(cur.queue.source)}</span>`;
   if (ev.xmatch?.radius_arcsec) $("#xm-radius").value = ev.xmatch.radius_arcsec;
   renderPhase();
   renderLightcurve(ev);
@@ -801,7 +814,7 @@ function renderPhase() {
     return;
   }
   if (!CFG.blind) { el.textContent = "unblinded labeling"; el.className = "phase"; }
-  else if (!hasBlind) { el.textContent = "BLIND pass — broker opinions hidden"; el.className = "phase blind"; }
+  else if (!hasBlind) { el.textContent = "BLIND pass — classifiers hidden"; el.className = "phase blind"; }
   else { el.textContent = "revealed — commit again to revise"; el.className = "phase revealed"; }
   $("#commit").textContent = hasBlind && CFG.blind ? "Commit revision" : "Commit";
 }
@@ -926,7 +939,7 @@ async function selectPoint(p) {
   if (!p.alert_id) { $("#cutouts").innerHTML = `<span class="muted">No cutouts for forced photometry.</span>`; return; }
   let th = cur.evidence.thumbs[p.alert_id];
   if (!th) {
-    $("#cutouts").innerHTML = `<span class="muted">loading cutouts…</span>`;
+    $("#cutouts").innerHTML = Harvest.loading("loading postage stamps…", true);
     try { th = await api(`/api/thumbs/${encodeURIComponent(p.alert_id)}`); cur.evidence.thumbs[p.alert_id] = th; }
     catch { th = {}; }
   }
@@ -1095,7 +1108,7 @@ function renderField(ev) {
     svg += `<circle cx="${c}" cy="${c}" r="${xm.radius_arcsec * scale}" fill="none" stroke="#fff" stroke-opacity=".35" stroke-dasharray="2 4"><title>crossmatch radius ${xm.radius_arcsec}″</title></circle>`;
   }
   svg += `<circle cx="${c}" cy="${c}" r="9" fill="none" stroke="#0f0" stroke-width="1.5" stroke-dasharray="3 2"/>`;
-  svg += `<text x="6" y="14" fill="#fff" font-size="11">N↑ E←  ${fieldFov}″</text>`;
+  svg += `<text x="8" y="22" fill="#fff" font-size="17" font-weight="600" paint-order="stroke" stroke="#000" stroke-width="3">N↑ E←  ${fieldFov}″</text>`;
   svg += `<circle id="hover-ring" r="12" fill="none" stroke="#fff" stroke-width="1.5" visibility="hidden" pointer-events="none"/>`;
   $("#field").innerHTML = `<img src="${url}" alt="Legacy Survey cutout"><svg viewBox="0 0 ${FIELD_PX} ${FIELD_PX}">${svg}</svg>`;
   attachHostPicker(xm);
@@ -1318,6 +1331,9 @@ function yseArchivesLine(archives) {
   return `<div style="font-size:12px">Archives (YSE PZ): ${entries.map(pill).join("")}</div>`;
 }
 
+// A small "i" that opens a note, like the card headings' (its text is HTML).
+const info = (html) => `<details class="info"><summary title="More info">i</summary><div class="info-body">${html}</div></details>`;
+
 function renderXmatch(ev) {
   const xm = ev.xmatch;
   if (!xm) { $("#xmatch").innerHTML = `<div class="muted">${cur?.pending?.includes("crossmatch") ? "loading…" : "no crossmatch"}</div>`; return; }
@@ -1338,42 +1354,48 @@ function renderXmatch(ev) {
   html += classSummary(xm);
   const chosen = form.host && form.host.ls_id;
   const clsCol = (cat) => ["class", (r) => classChip(cat === "ls" ? lsClass(r, xm) : srcClass(cat, r))];
-  const off = new Set(xm.off || []);  // catalogs switched off in Sources (switches.py)
-  if (!off.has("legacy_survey")) html += `<h3>Host candidates (LS DR10, ranked by d<sub>DLR</sub>)</h3>` +
-    table(xm.host_candidates, [
-      clsCol("ls"), ["ls_id", (r) => String(r.ls_id).slice(-7)], ["type", "type"], ["sep″", "sep", 1], ["dDLR", "d_dlr", 2],
-      ["r", "mag_r", 2], ["z_phot", (r) => `${fmt(r.z_phot_median)} <span class="muted">[${fmt(r.z_phot_l68)}–${fmt(r.z_phot_u68)}]</span>`],
-      ["z_spec", "z_spec", 4],
-    ], { id: "hosts", rowClass: (r) => "clickable" + (String(r.ls_id) === String(chosen) ? " chosen" : "") });
-  if (!off.has("gaia")) html += `<h3>Gaia DR3</h3>` + table(xm.gaia, [
+  // A catalog with matches gets its table; the rest share two lines: those with nothing within the radius,
+  // and those that failed or timed out, grouped by what went wrong.
+  const none = [], failed = {}, errors = { ...(xm.errors || {}) };
+  const off = new Set(xm.off || []);
+  // a catalog someone else had switched off when the object was loaded, kept out since it was labeled (switches.py)
+  for (const [k, v] of Object.entries(errors)) if (v === "switched off") errors[k] = "not fetched: switched off by whoever first loaded this object";
+  const section = (title, name, errKey, rows, cols, opts) => {
+    if (off.has(errKey)) return;
+    if (rows?.length) { html += `<h3>${title}</h3>` + table(rows, cols, opts); return; }
+    if (errors[errKey]) (failed[errors[errKey]] ||= []).push(name);
+    else none.push(name);
+    delete errors[errKey];
+  };
+  section(`Host candidates ${info("Legacy Survey DR10 galaxies, ranked by d<sub>DLR</sub>: separation over the galaxy's light radius in that direction.")}`, "LS host", "legacy_survey", xm.host_candidates, [
+    clsCol("ls"), ["ls_id", (r) => String(r.ls_id).slice(-7)], ["type", "type"], ["sep″", "sep", 1], ["dDLR", "d_dlr", 2],
+    ["r", "mag_r", 2], ["z_phot", (r) => `${fmt(r.z_phot_median)} <span class="muted">[${fmt(r.z_phot_l68)}–${fmt(r.z_phot_u68)}]</span>`],
+    ["z_spec", "z_spec", 4],
+  ], { id: "hosts", rowClass: (r) => "clickable" + (String(r.ls_id) === String(chosen) ? " chosen" : "") });
+  section("Gaia DR3", "Gaia", "gaia", xm.gaia, [
     clsCol("gaia"), ["sep″", "sep", 1], ["G", "Gmag", 2], ["BP-RP", "BP-RP", 2], ["plx S/N", "plx_snr", 1], ["pm S/N", "pm_snr", 1], ["RUWE", "RUWE", 2],
   ], { id: "gaia" });
-  if (!off.has("ztf")) {
-    html += `<h3>ZTF objects (ALeRCE position search, ≤30″)</h3>`;
-    if (xm.ztf === undefined) {
-      html += `<div class="muted" style="font-size:12px">not searched for this object yet — click Search above</div>`;
-    } else {
-      const antZ = ev.ztf_object_id;
-      const near = (xm.ztf || []).filter((o) => o.sep <= 2);
-      if (near.length && !near.some((o) => o.oid === antZ)) html += `<span class="pill warn">ZTF object within 2″ that ANTARES did not associate</span>`;
-      if (antZ && xm.ztf && !xm.ztf.some((o) => o.oid === antZ)) html += `<span class="pill warn">ANTARES's ZTF assoc ${esc(antZ)} not found within radius</span>`;
-      html += table(xm.ztf, [
-        ["sep″", "sep", 1], ["oid", (r) => `<a target="_blank" href="https://alerce.online/object/${esc(r.oid)}">${esc(r.oid)}</a>`],
-        ["ndet", "ndet", 0], ["ndethist", "ndethist", 0], ["first", "firstmjd", 1], ["last", "lastmjd", 1],
-        ["", (r) => (r.oid === antZ ? `<span class="pill">ANTARES assoc</span>` : "")],
-      ], { id: "ztf" });
-    }
+  const antZ = ev.ztf_object_id;
+  if (xm.ztf !== undefined && !off.has("ztf")) {
+    const near = (xm.ztf || []).filter((o) => o.sep <= 2);
+    if (near.length && !near.some((o) => o.oid === antZ)) html += `<span class="pill warn">ZTF object within 2″ that ANTARES did not associate</span>`;
+    if (antZ && xm.ztf && !xm.ztf.some((o) => o.oid === antZ)) html += `<span class="pill warn">ANTARES's ZTF assoc ${esc(antZ)} not found within radius</span>`;
+    section(`ZTF objects ${info("ALeRCE position search, up to 30″ whatever the crossmatch radius.")}`, "ZTF", "ztf", xm.ztf, [
+      ["sep″", "sep", 1], ["oid", (r) => `<a target="_blank" href="https://alerce.online/object/${esc(r.oid)}">${esc(r.oid)}</a>`],
+      ["ndet", "ndet", 0], ["ndethist", "ndethist", 0], ["first", "firstmjd", 1], ["last", "lastmjd", 1],
+      ["", (r) => (r.oid === antZ ? `<span class="pill">ANTARES assoc</span>` : "")],
+    ], { id: "ztf" });
   }
-  if (!off.has("milliquas")) html += `<h3>Milliquas</h3>` + table(xm.milliquas, [clsCol("milliquas"), ["sep″", "sep", 1], ["name", "Name"], ["type", "Type"], ["z", "z", 3], ["Qpct", "Qpct", 0]], { id: "milliquas" });
-  if (!off.has("simbad")) html += `<h3>SIMBAD</h3>` + table(xm.simbad, [clsCol("simbad"), ["sep″", "sep", 1], ["id", "main_id"], ["otype", "otype"], ["z", "rvz_redshift", 4]], { id: "simbad" });
-  if (!off.has("ned")) html += `<h3>NED</h3>` + table(xm.ned, [clsCol("ned"), ["sep″", "sep", 1], ["name", "name"], ["type", "type"], ["z", "z", 4]], { id: "ned" });
-  if (!off.has("ps1")) html += `<h3>PS1</h3>` + table(xm.ps1, [["sep″", "sep", 1], ["g", "gmag"], ["r", "rmag"], ["i", "imag"], ["z", "zmag"]], { id: "ps1" });
-  // "switched off": someone else had the catalog off when the object was loaded, kept out since it was labeled
-  const errs = Object.entries(xm.errors || {})
-    .map(([k, v]) => [k, v === "switched off" ? "not fetched: switched off by whoever first loaded this object" : v]);
-  if (errs.length) html += `<div class="err">${errs.map(([k, v]) => `${k}: ${esc(v)}`).join("<br>")}</div>`;
+  section("Milliquas", "Milliquas", "milliquas", xm.milliquas, [clsCol("milliquas"), ["sep″", "sep", 1], ["name", "Name"], ["type", "Type"], ["z", "z", 3], ["Qpct", "Qpct", 0]], { id: "milliquas" });
+  section("SIMBAD", "SIMBAD", "simbad", xm.simbad, [clsCol("simbad"), ["sep″", "sep", 1], ["id", "main_id"], ["otype", "otype"], ["z", "rvz_redshift", 4]], { id: "simbad" });
+  section("NED", "NED", "ned", xm.ned, [clsCol("ned"), ["sep″", "sep", 1], ["name", "name"], ["type", "type"], ["z", "z", 4]], { id: "ned" });
+  section("PS1", "PS1", "ps1", xm.ps1, [["sep″", "sep", 1], ["g", "gmag"], ["r", "rmag"], ["i", "imag"], ["z", "zmag"]], { id: "ps1" });
+  for (const [k, v] of Object.entries(errors)) (failed[v] ||= []).push(k);  // any other catalog's error
+  if (none.length) html += `<div class="xm-empty"><b>None within ${fmt(xm.radius_arcsec, 0)}″:</b> ${none.join(" · ")}</div>`;
+  if (xm.ztf === undefined && !off.has("ztf")) html += `<div class="xm-empty"><b>ZTF objects:</b> not searched yet; click Search above</div>`;
   const offNames = CFG.data_sources.filter((s) => off.has(s.key)).map((s) => esc(s.label));
-  if (offNames.length) html += `<div class="muted" style="font-size:12px"><b>Switched off</b> (Sources): ${offNames.join(" · ")}</div>`;
+  if (offNames.length) html += `<div class="xm-empty muted"><b>Switched off</b> (Sources): ${offNames.join(" · ")}</div>`;
+  for (const [why, names] of Object.entries(failed)) html += `<div class="xm-empty err"><b>${names.join(" · ")}:</b> ${esc(why)}</div>`;
   $("#xmatch").innerHTML = html;
   $("#xmatch").querySelectorAll('table[data-t="hosts"] tr[data-i]').forEach((tr) => (tr.onclick = () => {
     setHost(hostFrom(xm.host_candidates[+tr.dataset.i]));
@@ -1431,7 +1453,7 @@ async function runSkybot() {
   }
 }
 
-// ---------- broker opinions ----------
+// ---------- classifiers & context (brokers, our kNN neighborhood, YSE PZ) ----------
 
 function probBars(probs) {
   return Object.entries(probs).sort((a, b) => b[1] - a[1])
@@ -1647,8 +1669,7 @@ async function commit() {
   if (cur.pending?.length) toast(`Saving once ${cur.pending.join(", ")} finish loading…`, 4000);
   try {
     const r = await api("/api/label", { method: "POST", body });
-    const won = (r.achievements || []).map((a) => `${a.name} (${a.tiers[a.earned - 1]} ${a.what})`);
-    toast(`Saved ${r.phase} label: ${form.klass}` + (won.length ? ` · Achievement: ${won.join(", ")}` : ""), won.length ? 6000 : 2500);
+    toast(`Saved ${r.phase} label: ${form.klass}`, 2500);
     if (r.needle) Harvest.needle(r.needle);
     refreshStats();
     const oid = cur.evidence.object_id;

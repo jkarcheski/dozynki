@@ -358,6 +358,29 @@ def forget_rejected(object_id=None):
         _conn.commit()
 
 
+RANDOM_SAMPLE = ("antares_random_lsst", "ztf_random")  # evaluate.RANDOM_SOURCES: the filter lab's population
+
+
+def prune_cache(days, keep=()):
+    """Drop cached fetches older than days for objects nobody needs kept: not labeled, not on an object list
+    or anyone's watchlist, not in the random sample (the filter lab, sky map and similar page use their cached
+    payload) and not in keep (the example gallery's picks). Opening one again fetches afresh. Returns rows dropped."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    keep = list(keep)
+    marks = ",".join("?" * len(keep))
+    with _lock:
+        cur = _conn.execute(
+            "DELETE FROM cache WHERE fetched_at < ? "
+            "AND object_id NOT IN (SELECT object_id FROM labels) "
+            "AND object_id NOT IN (SELECT object_id FROM list_members) "
+            "AND object_id NOT IN (SELECT object_id FROM queue_status WHERE status = 'watch') "
+            f"AND object_id NOT IN (SELECT object_id FROM queue WHERE source IN ({','.join('?' * len(RANDOM_SAMPLE))}))"
+            + (f" AND object_id NOT IN ({marks})" if keep else ""),
+            (cutoff, *RANDOM_SAMPLE, *keep))
+        _conn.commit()
+        return cur.rowcount
+
+
 # Objects rejected before screened_at: when their decisions were saved, then drop what screening fetched.
 execute("UPDATE queue SET screened_at = (SELECT MAX(evaluated_at) FROM rejections r WHERE r.object_id = queue.object_id) "
         "WHERE status = 'filtered' AND screened_at IS NULL")

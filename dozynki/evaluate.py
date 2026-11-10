@@ -40,7 +40,7 @@ from .brokers import antares
 from .config import EXPORT_DIR
 from .labels import CLASS_BY_KEY, CLASSES, TRANSIENT_SUBCLASSES
 
-RANDOM_SOURCES = ("antares_random_lsst", "ztf_random")  # each survey's uniform sample; survey picks from both
+RANDOM_SOURCES = db.RANDOM_SAMPLE  # each survey's uniform sample; survey picks from both
 SURVEYS = ("lsst", "ztf", "both")
 
 

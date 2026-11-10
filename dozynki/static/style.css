@@ -31,13 +31,15 @@ header > form.find .find-note a { color: var(--accent); }
 /* rows and links find.js marks as the object searched for */
 .found, tr.found > td { background: color-mix(in srgb, var(--accent) 18%, transparent) !important; }
 tr.found > td:first-child, li.found { box-shadow: inset 3px 0 0 var(--accent); }
-/* profile link: pinned to the header's top-right corner, with room kept for it however the header wraps */
-header:has(> a.who) { padding-right: 150px; }
-header > a.who { position: absolute; top: 10px; right: 16px; max-width: 124px; overflow: hidden; text-overflow: ellipsis;
+/* Help (tour.js) and the profile link: pinned to the header's top-right corner, with room kept for them however the header wraps */
+header:has(> .corner) { padding-right: 96px; }
+header:has(> .corner > a.who) { padding-right: 220px; }
+header > .corner { position: absolute; top: 10px; right: 16px; display: flex; gap: 6px; align-items: center; }
+header > .corner > a.who { max-width: 124px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; color: var(--ink); text-decoration: none; font-size: 13px;
   padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); }
-header > a.who:hover { background: var(--chip); }
-header > a.who.on { color: var(--accent); background: var(--chip); font-weight: 600; }
+header > .corner > a.who:hover { background: var(--chip); }
+header > .corner > a.who.on { color: var(--accent); background: var(--chip); font-weight: 600; }
 .filterbar { flex-basis: 100%; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 .filterbar input[type=number] { width: 56px; }
 .filterbar input, .filterbar select { padding: 3px 6px; }
@@ -67,11 +69,13 @@ main { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); ga
 .top-row { display: flex; gap: 14px; flex-wrap: wrap; align-items: stretch; min-width: 0; }
 .top-row .obj-card { flex: 0 1 auto; min-width: 0; }
 .top-row .field-card { flex: 1 1 380px; min-width: 0; }
-.top-row .cutouts img { width: 140px; height: 140px; }
-.top-row .triplet { max-width: 436px; } /* three stamps; the point's details wrap under them */
+.top-row .cutouts img { width: 170px; height: 170px; }
+.top-row .triplet { max-width: 526px; } /* three stamps; the point's details wrap under them */
 .top-row .field-wrap .panel { flex-basis: 160px; max-width: 220px; }
-.top-row .field-card .card-head { max-width: 450px; } /* the zoom ends over the Aladin panel, not at the card's edge */
 .xm-more { margin: 2px 0 4px; }
+.xm-empty { font-size: 12px; margin-top: 6px; color: var(--muted); }
+.xm-empty b { color: var(--ink); font-weight: 600; }
+.xm-empty.err b { color: inherit; }
 .tablewrap.collapsed tr.extra:not(.chosen) { display: none; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
@@ -92,6 +96,9 @@ h3 { font-size: 12px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 .neighborhood a { color: var(--accent); }
 .pending-note { margin-top: 6px; padding: 4px 8px; font-size: 12px; border-left: 3px solid var(--warn);
   background: color-mix(in srgb, var(--warn) 10%, transparent); }
+/* the alert card is as wide as its postage stamps: notes in it wrap to that width instead of widening the card
+   (which pushed the Field card down a row) */
+.obj-card .pending-note, .obj-card .tns-banner { width: 0; min-width: 100%; box-sizing: border-box; }
 .pending-note.err { color: var(--warn); }
 .tns-banner { margin-top: 6px; padding: 6px 10px; font-size: 13px; border-left: 4px solid var(--accent); border-radius: 4px;
   background: color-mix(in srgb, var(--accent) 14%, transparent); }
@@ -109,16 +116,26 @@ h3 { font-size: 12px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 .panel-head { font-size: 12px; font-weight: 600; margin-bottom: 4px; display: flex; gap: 6px; align-items: center; height: 24px; }
 .field-wrap .panel { flex: 1 1 200px; max-width: 270px; min-width: 0; }
 .legend-row { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+/* the zoom sits on the Legacy Survey image, top right */
+.field-box { position: relative; }
+.field-zoom { position: absolute; top: 4px; right: 4px; z-index: 2; padding: 1px 3px; border-radius: 6px;
+  background: rgba(0,0,0,.55); color: #fff; }
+.field-zoom button { padding: 0 6px; background: rgba(0,0,0,.4); color: #fff; border-color: rgba(255,255,255,.35); }
 #field { position: relative; width: 100%; aspect-ratio: 1; background: #000; border-radius: 4px; }
 #field img { width: 100%; height: 100%; display: block; }
 #aladin { width: 100%; aspect-ratio: 1; border-radius: 4px; overflow: hidden; }
 #aladin-survey { padding: 2px 6px; font-size: 12px; }
 .triplet-row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
 .triplet { flex: 0 1 auto; min-width: 0; }
-.astro-box { flex: 0 0 180px; }
+/* detection offsets beside the light curve */
+.lc-row { display: flex; gap: 10px; align-items: flex-start; }
+.lc-row #lc { flex: 1 1 auto; min-width: 0; }
+.obj-head { justify-content: flex-start; gap: 12px; flex-wrap: wrap; } /* the name, then its position and where it came from */
+.lc-head { padding-right: 230px; } /* the mode buttons end over the light curve, not over the offsets */
+.astro-box { flex: 0 0 220px; }
 .astro-box .panel-head { height: auto; flex-wrap: wrap; }
 .astro-box .info-body { font-weight: 400; }
-#astro { width: 100%; height: 170px; }
+#astro { width: 100%; height: 220px; }
 #field svg { position: absolute; inset: 0; }
 #field svg { cursor: crosshair; }
 #field svg .rank { font: 600 11px system-ui, sans-serif; paint-order: stroke; stroke: #000; stroke-width: 3px; fill: #fff; pointer-events: none; }

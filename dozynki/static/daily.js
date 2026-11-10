@@ -1,4 +1,4 @@
-// Daily page: your daily jobs' reports, newest first; when they run and whether they're emailed; and the jobs,
+// Jobs page (/daily): your daily jobs' reports, newest first; when they run and whether they're posted to Slack; and the jobs,
 // added one at a time by picking a kind from JOBS.
 
 const $ = (s) => document.querySelector(s);
@@ -69,7 +69,6 @@ function renderReport(r) {
   (rep.filters || []).forEach((f) => items.push(filterItem(f)));
   if (rep.watchlist) items.push(watchItem(rep.watchlist));
   if (rep.alerce_sn) items.push(snItem(rep.alerce_sn));
-  if (r.emailed) items.push(`<li class="muted">Email: ${esc(r.emailed)}</li>`);
   if (r.slacked) items.push(`<li class="muted">Slack: ${esc(r.slacked)}</li>`);
   const title = r.state === "error" ? `Failed: ${esc(r.error)}` : esc(r.headline);
   const failed = r.state === "error" || rep.night_error || [...(rep.filters || []), rep.watchlist, rep.alerce_sn].some((j) => j?.error);
@@ -175,8 +174,6 @@ function renderSchedule() {
   const s = state.settings, form = $("#schedule");
   form.elements.enabled.checked = s.enabled;
   form.elements.time.value = s.time;
-  form.elements.email.checked = s.email && state.emails;
-  form.elements.email.disabled = !state.emails;
   form.elements.slack.checked = s.slack && state.slack;
   form.elements.slack.disabled = !state.slack;
   $("#slack-hint").textContent = ({
@@ -185,11 +182,6 @@ function renderSchedule() {
   }[state.slack_from] || "paste your channel's incoming webhook below (in Slack: an app with Incoming Webhooks, added to one channel)")
     + `. Everyone in the channel will see your DOZYNKI handle, ${state.labeler}: it's in the name of your ALeRCE SN list.`;
   $("#slack-forget").hidden = state.slack_from !== "saved";
-  // email addresses are private information, which DOZYNKI never saves (FERPA): only the server's .env holds them
-  $("#email-hint").textContent = state.emails
-    ? "to your address in DOZYNKI_REPORT_EMAIL, through the DOZYNKI_SMTP_* server (the server's .env)"
-    : "DOZYNKI doesn't save email addresses, which are private information under FERPA, so it can't take yours here. " +
-      `Whoever runs this server can add ${state.labeler}=<address> to DOZYNKI_REPORT_EMAIL in its .env, or post to Slack instead.`;
 }
 
 function renderJobs() {
@@ -251,7 +243,6 @@ $("#schedule").onsubmit = async (e) => {
   const form = e.target;
   try {
     await save({ enabled: form.elements.enabled.checked, time: form.elements.time.value,
-                 email: state.emails ? form.elements.email.checked : state.settings.email,
                  slack: state.slack ? form.elements.slack.checked : state.settings.slack });
     $("#saved").textContent = "saved";
     toast(state.settings.enabled ? `Saved; the jobs run every day at ${state.settings.time}` : "Saved; the daily run is off");

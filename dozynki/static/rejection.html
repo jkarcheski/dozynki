@@ -35,12 +35,12 @@
   <section class="card wide" id="details-note" hidden></section>
   <section class="card pipe" id="pipe"></section>
   <section class="card">
-    <div class="card-head"><h2>Decision tree <details class="info"><summary title="More info">i</summary><div class="info-body">Each object falls to the first question it answers yes to. Bars: target / other.</div></details></h2><span class="hint">click a box to list its objects</span></div>
+    <div class="card-head"><h2>Decision tree <details class="info"><summary title="More info">i</summary><div class="info-body">Each object falls to the first question it answers yes to. Bars: target / other. The redder a rejected box, the larger the share of the objects reaching that step it rejects.</div></details></h2><span class="hint">click a box to list its objects</span></div>
     <div id="tree"></div>
   </section>
 
   <section class="card wide">
-    <div class="card-head"><h2>Metrics</h2><span class="hint">value [95% interval] (k/n) · target = what you keep</span></div>
+    <div class="card-head"><h2>Metrics <details class="info"><summary title="More info">i</summary><div class="info-body">Each value is measured on the labeled objects only, so it is uncertain. The <b>95% interval</b> is the range the true value for the whole population would be in 95% of the time, given how many objects (n) it was measured on: a Wilson score interval for k out of n. Fewer labeled objects give a wider interval.</div></details></h2><span class="hint">value [95% interval] (k of n objects) · target = what you keep</span></div>
     <div class="tablewrap"><table id="metrics"></table></div>
     <div id="err" class="err"></div>
   </section>
@@ -65,7 +65,7 @@
   </section>
 
   <section class="card wide">
-    <div class="card-head"><h2>Per step <details class="info"><summary title="More info">i</summary><div class="info-body"><b>alone</b> = this step on its own · <b>only</b> = rejected by no other enabled step · <b>without</b> = pipeline with this step off</div></details></h2></div>
+    <div class="card-head"><h2>Per step <details class="info"><summary title="More info">i</summary><div class="info-body"><b>alone</b> = this step on its own, as if it were the whole filter · <b>rejected by no other step</b> = what the pipeline would stop rejecting if this step were off · <b>without this step</b> = the pipeline's metrics with this step off. Red bars: the share of all targets this step loses; green bars: the share of all non-targets it rejects. A good step has a long green bar and a short red one.</div></details></h2></div>
     <div class="tablewrap"><table id="steps"></table></div>
   </section>
 

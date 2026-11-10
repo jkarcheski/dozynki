@@ -1,0 +1,34 @@
+{
+  "_about": "Example alerts for the Help menu's gallery (examples.py). notes: what to look for in each kind; picks: objects shown for it. Pick from `python -m dozynki.examples`, which lists candidates found by sources that don't depend on anyone's labels.",
+  "notes": {
+    "sn_ia": "Rises for two to three weeks to a peak, then fades; in redder bands a second bump follows about a month after peak. Usually offset from its galaxy's center: the template shows the galaxy without the supernova.",
+    "sn_ii": "A fast rise, then a plateau that lasts around a hundred days (IIP) or a steady decline (IIL), getting redder. Found in star-forming galaxies, often out in the disk.",
+    "sn_iin": "Named for narrow hydrogen lines from the supernova running into gas the star shed earlier. That interaction keeps many of them bright for months, so the light curve can fade slowly or unevenly.",
+    "sn_ibc": "Massive stars that lost their hydrogen (and for Ic, helium) envelopes. Faster than Type Ia: they rise and fade within a few weeks. Broad-lined Ic (Ic-BL) are the kind linked to long gamma-ray bursts.",
+    "slsn": "Ten to a hundred times brighter than ordinary supernovae, rising and fading over months. Their hosts are often faint dwarf galaxies, so they can look hostless.",
+    "tde": "A star torn apart by a galaxy's central black hole: on the nucleus, blue, and staying blue as it fades smoothly over months. Flares of an active nucleus (AGN) are the usual confusion.",
+    "cv": "A white dwarf feeding from a companion. Outbursts brighten it by several magnitudes within a day and fade over days, then recur. No galaxy: the template often shows a faint star, the system at rest.",
+    "agn": "Irregular, stochastic variability up and down over months to years, in every band, centered exactly on a galaxy's nucleus or on a point-like quasar. The difference flux can go negative as well as positive.",
+    "star": "A point source in the template (a Gaia star at the position). The difference flux swings positive and negative as the star varies around its brightness in the template, periodically or irregularly.",
+    "sso": "A moving object: detections on one night only (or a few, at different positions), with nothing in the template. LSST associates many with known asteroids, and SkyBoT in the vetter checks the rest.",
+    "bogus": "Not a real source: subtraction residuals around bright stars or galaxy cores, dipoles (positive beside negative), cosmic rays or bad pixels. The difference cutout looks wrong rather than like a clean point source, and LSST's reliability score is low."
+  },
+  "picks": [
+    {"kind": "sn_ia", "object_id": "170019717277810735"},
+    {"kind": "sn_ia", "object_id": "170094456357257301"},
+    {"kind": "sn_ii", "object_id": "313998569623257167"},
+    {"kind": "sn_ii", "object_id": "313853517428162578"},
+    {"kind": "sn_iin", "object_id": "313994139532263447"},
+    {"kind": "sn_ibc", "object_id": "313963406691402058"},
+    {"kind": "slsn", "object_id": "313831458352922664"},
+    {"kind": "tde", "object_id": "170591523964452931"},
+    {"kind": "cv", "object_id": "170587105372143867"},
+    {"kind": "cv", "object_id": "170595929112969266"},
+    {"kind": "agn", "object_id": "313963353722585098"},
+    {"kind": "agn", "object_id": "170604728128372850"},
+    {"kind": "star", "object_id": "170587116777504887"},
+    {"kind": "star", "object_id": "314003016101396515"},
+    {"kind": "bogus", "object_id": "313994145117503628"},
+    {"kind": "bogus", "object_id": "313950161215160372"}
+  ]
+}

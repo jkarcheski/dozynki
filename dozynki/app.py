@@ -15,8 +15,9 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import __version__, accounts, achievements, assemble, compare, coverage, db, details, evaluate, export, farm, lists, neighborhood, rejection, search, similar, sky, sources, tns
-from . import daily, nightrun, slack, switches
+from . import __version__, accounts, assemble, compare, coverage, db, details, evaluate, export, lists, needle, neighborhood, rejection, search, similar, sky, sources, tns
+from . import nights as night_progress
+from . import daily, examples, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
 from .brokers import antares, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
@@ -43,7 +44,7 @@ PAGES = [
     ("/similar", "similar.html", "Similar"),
     ("/compare", "compare.html", "Compare"),
     ("/watchlist", "watchlist.html", "Watchlist"),
-    ("/daily", "daily.html", "Daily"),
+    ("/daily", "daily.html", "Jobs"),
 ]
 OTHER_PAGES = [("/account", "account.html")]  # no tab
 
@@ -136,8 +137,14 @@ def _nav(active, request):
     find = ('<form class="find" action="/vet" method="get" role="search">'
             '<input type="search" name="find" placeholder="TNS name or LSST ID" aria-label="Find an object by TNS name or LSST ID" '
             'title="SN 2025abc, AT2025abc, a diaObjectId, lsst:&lt;diaSourceId&gt;, an ANTARES locus or RA Dec"></form>')
-    return (f'<nav class="tabs"><a href="/" class="brand">DOZYNKI</a>{tabs}{stale}</nav>{find}{who}'
-            '<script src="/static/daily-alert.js" defer></script><script src="/static/find.js" defer></script>')
+    # Help (tour.js) opens the guided tours; it and the profile link share the header's top-right corner
+    help_ = ('<button type="button" class="help-btn" aria-haspopup="menu" aria-expanded="false" '
+             'title="Guided tours of DOZYNKI and of this page">Help</button>')
+    return (f'<nav class="tabs"><a href="/" class="brand">DOZYNKI</a>{tabs}{stale}</nav>{find}'
+            f'<div class="corner">{help_}{who}</div>'
+            '<link rel="stylesheet" href="/static/tour.css">'
+            '<script src="/static/daily-alert.js" defer></script><script src="/static/find.js" defer></script>'
+            '<script src="/static/tour.js" defer></script>')
 
 
 def _page(path, request):
@@ -496,7 +503,7 @@ def nights(request: Request):
     """Each sampled night (per detection minimum): objects taken so far, how many the
     current labeler has vetted, and the night's size at the latest batch; and the whole
     nights run through saved filters."""
-    return {"nights": achievements.nights(_who(request)), "runs": achievements.night_runs(_who(request))}
+    return {"nights": night_progress.nights(_who(request)), "runs": night_progress.night_runs(_who(request))}
 
 
 class NightRun(BaseModel):
@@ -519,7 +526,7 @@ def run_night(body: NightRun):
 
 @app.get("/api/nights/runs")
 def night_runs(request: Request, screen: str = ""):
-    runs = achievements.night_runs(_who(request), screen or None)
+    runs = night_progress.night_runs(_who(request), screen or None)
     if any(r["screening"] for r in runs):
         screening.start()  # resumes after a restart
     return {"runs": runs, "running": nightrun._running}
@@ -737,7 +744,6 @@ def post_label(body: Label, request: Request):
         phase = "revealed"
     else:
         phase = "blind" if _blind(request) else "unblinded"
-    before = achievements.summary(who)
     raw = assemble.load(body.object_id, off=switches.off(who))
     snap = assemble.snapshot(assemble.evidence(body.object_id, raw)) | {"blind_mode": _blind(request)}
     label_id = db.add_label(
@@ -765,13 +771,12 @@ def post_label(body: Label, request: Request):
     first_transient = body.klass == "transient" and not any(l["klass"] == "transient" for l in previous)  # once per object
     if first_transient or (tns.listed(raw["antares"]["data"]) and db.cache_get(body.object_id, "tns") is None):
         try:
-            matches = achievements.tns_for(body.object_id, raw["antares"]["data"]["locus_id"])
+            matches = tns.tns_for(body.object_id, raw["antares"]["data"]["locus_id"])
         except Exception:
             matches = []  # the next "Check TNS" picks it up
         if first_transient:
-            found = achievements.needle((raw["xmatch"] or {}).get("data") or {}, matches)
-    return {"id": label_id, "phase": phase, "needle": found,
-            "achievements": achievements.newly_earned(before, achievements.summary(who))}
+            found = needle.needle((raw["xmatch"] or {}).get("data") or {}, matches)
+    return {"id": label_id, "phase": phase, "needle": found}
 
 
 @app.post("/api/watch/recheck")
@@ -850,7 +855,7 @@ def _daily_labeler(request):
 def daily_status(request: Request):
     """Your daily jobs' settings and recent reports, and what the page needs to edit them."""
     who = _daily_labeler(request)
-    return {"labeler": who, "settings": daily.settings(who), "reports": daily.reports(who), "emails": daily.emails(who),
+    return {"labeler": who, "settings": daily.settings(who), "reports": daily.reports(who),
             "slack": daily.posts(who), "slack_from": slack.where(who),
             "saved_filters": [p["name"] for p in db.saved_pipelines()], "last_night": daily.last_night(),
             "sn_list": daily.sn_list_name(who), "sn_classifier": daily.SN_CLASSIFIER}
@@ -995,6 +1000,12 @@ def skybot(object_id: str, request: Request, refresh: bool = False):
     return assemble.skybot(object_id, refresh=refresh)["data"]
 
 
+@app.get("/api/examples")
+def example_alerts():
+    """The help menu's example alerts, by kind (examples.py, picked in examples.json)."""
+    return examples.gallery()
+
+
 @app.get("/api/thumbs/{alert_id}")
 def thumbs(alert_id: str):
     return antares.thumbnails(alert_id)
@@ -1018,17 +1029,10 @@ def get_coverage(request: Request, survey: str = "lsst"):
     return coverage.summary(_who(request), survey)
 
 
-@app.get("/api/achievements")
-def get_achievements(request: Request, labeler: str | None = None):
-    who = labeler or _who(request)
-    return {"labeler": who, "categories": achievements.CATEGORIES, "achievements": achievements.summary(who),
-            "tns_checked_at": achievements.tns_checked_at()}
-
-
 @app.post("/api/tns/check")
 def tns_check():
     """Re-check TNS (through ANTARES) for every object labeled transient or matched to TNS."""
-    return achievements.check_tns()
+    return tns.check_tns()
 
 
 class TnsList(BaseModel):
@@ -1058,12 +1062,6 @@ def search_object(q: str):
         raise HTTPException(503, str(e))
     except Exception as e:  # a broker or TNS that errors or times out
         raise HTTPException(502, f"lookup failed ({type(e).__name__})")
-
-
-@app.get("/api/farm")
-def get_farm(request: Request):
-    """The achievement unlocks for the current labeler."""
-    return farm.state(_who(request))
 
 
 @app.get("/api/rejection/config")

@@ -14,7 +14,9 @@ EXPORT_DIR.mkdir(exist_ok=True)
 
 LABELER = os.environ.get("DOZYNKI_LABELER") or "anonymous"
 BLIND_DEFAULT = os.environ.get("DOZYNKI_BLIND", "1") not in ("0", "false", "False", "")
-BABAMUL_ENABLED = bool(os.environ.get("BABAMUL_API_TOKEN"))
+# Cached fetches for objects nobody labeled, listed or watched are dropped after this many days (0: never)
+CACHE_DAYS = float(os.environ.get("DOZYNKI_CACHE_DAYS", 4))
+BABAMUL_ENABLED =bool(os.environ.get("BABAMUL_API_TOKEN"))
 # YSE PZ logins are each labeler's own, entered on the profile page (yse.py)
 YSE_PZ_URL = "https://ziggy.ucolick.org/yse"
 YSE_PZ_KEY = DATA_DIR / "yse.key"  # encrypts the stored YSE PZ passwords; made on first use
@@ -34,7 +36,6 @@ def _per_labeler(var):
             for h, _, v in (e.partition("=") for e in os.environ.get(var, "").split(",") if e.strip())}
 
 
-REPORT_EMAILS = _per_labeler("DOZYNKI_REPORT_EMAIL")
 # Slack incoming webhooks to post daily reports to, the same way; a webhook URL is a secret, so .env only
 SLACK_WEBHOOKS = _per_labeler("DOZYNKI_SLACK_WEBHOOK")
 
