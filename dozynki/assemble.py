@@ -4,7 +4,7 @@ evidence (always shown) and broker opinions (hidden until a blind label exists).
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -86,9 +86,7 @@ def load(object_id, refresh=False, off=frozenset()):
             "fink": lambda: _cached(object_id, "fink", lambda: _fink(object_id), refresh),
             "babamul": lambda: _cached(object_id, "babamul", lambda: babamul_client.fetch(object_id), refresh),
             "xmatch": lambda: _xmatch(object_id, ant, off & switches.CATALOGS, refresh),
-            "archival": lambda: _cached(object_id, "archival", lambda: archival.run(ant["ra"], ant["dec"]),
-                                        refresh or _archival_failed(object_id)),
-        }
+        }  # the archival search runs only when asked for (load_archival)
         with ThreadPoolExecutor(max_workers=len(fetches)) as pool:
             for j in [pool.submit(fetch) for kind, fetch in fetches.items() if kind not in off]:
                 j.result()
@@ -102,11 +100,89 @@ def load(object_id, refresh=False, off=frozenset()):
 def _xmatch(object_id, ant, skip, refresh):
     """The object's shared crossmatch without the catalogs in skip. Catalogs an earlier load skipped (switched
     off for whoever loaded it) are filled in now unless skip has them too, as long as nobody has labeled the
-    object: like "Retry failed catalogs", a labeled object's crossmatch stays the evidence it was labeled with."""
+    object: like "Retry failed catalogs", a labeled object's crossmatch stays the evidence it was labeled with.
+    A labeled object's trimmed crossmatch (slim) gets its Legacy Survey list looked up again, for the vetter."""
     hit = _cached(object_id, "xmatch", lambda: crossmatch.run(ant["ra"], ant["dec"], skip=skip), refresh)
+    if hit["data"].get("ls_trimmed") and "legacy_survey" not in skip:
+        filled = crossmatch.fill_trimmed(hit["data"])
+        if not filled.get("ls_trimmed"):
+            db.cache_rewrite(object_id, "xmatch", filled)
+        return
     wanted = crossmatch.switched_off(hit["data"]) - skip
-    if wanted and not db.query("SELECT 1 FROM labels WHERE object_id = ? LIMIT 1", (object_id,)):
+    if wanted and not _labeled(object_id):
         db.cache_put(object_id, "xmatch", crossmatch.fill_missing(hit["data"], wanted))
+
+
+def _labeled(object_id):
+    return bool(db.query("SELECT 1 FROM labels WHERE object_id = ? LIMIT 1", (object_id,)))
+
+
+def load_archival(object_id, refresh=False):
+    """The archival search for the vetter, which asks for it ("Load archival"): its points, from the cache or
+    searched now. They're cached while nobody has labeled the object; once someone has, only the per-band
+    summary is kept (archival.summarize) and the points are just returned."""
+    hit = db.cache_get(object_id, "archival")
+    if hit and "points" in hit["data"] and not refresh and not _archival_failed(object_id):
+        return hit["data"]
+    ant = db.cache_get(object_id, "antares")["data"]
+    data = archival.run(ant["ra"], ant["dec"])
+    db.cache_put(object_id, "archival", archival.summarize(data) if _labeled(object_id) else data)
+    return data
+
+
+def slim(object_id, search_archival=True):
+    """After a label: drop what can be looked up again. The crossmatch loses its Legacy Survey list but keeps the
+    best host for the rules (crossmatch.trim; the chosen host is in the label), and the archival search keeps
+    only its per-band numbers (archival.summarize), searched now if it never was (search_archival), so the
+    archival rules can still judge the object. fetched_at stays: the cache holds the same fetch, smaller."""
+    xm = db.cache_get(object_id, "xmatch")
+    if xm and not xm["data"].get("ls_trimmed") and xm["data"].get("legacy_survey") is not None:
+        db.cache_rewrite(object_id, "xmatch", crossmatch.trim(xm["data"]))
+    arch = db.cache_get(object_id, "archival")
+    if arch and "points" in arch["data"]:
+        db.cache_rewrite(object_id, "archival", archival.summarize(arch["data"]))
+    elif search_archival and (arch is None or _archival_failed(object_id)):
+        ant = (db.cache_get(object_id, "antares") or {}).get("data")
+        if ant:
+            db.cache_put(object_id, "archival", archival.summarize(archival.run(ant["ra"], ant["dec"])))
+
+
+def slim_in_background(object_id, search_archival=True):
+    def run():
+        try:
+            slim(object_id, search_archival)
+        except Exception as e:
+            print(f"[slim] {object_id}: {type(e).__name__}: {e}")
+    threading.Thread(target=run, daemon=True).start()
+
+
+def slim_labeled(days):
+    """slim() every labeled object whose crossmatch or archival search still has its full lists, without searching
+    anything: at once if they were fetched before its latest label (labeled before slim existed), else once they're
+    more than days old (looked up again when the object was reopened in the vetter)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    rows = db.query("SELECT DISTINCT c.object_id FROM cache c JOIN (SELECT object_id, MAX(created_at) labeled_at "
+                    "FROM labels GROUP BY object_id) l USING (object_id) "
+                    "WHERE c.kind IN ('xmatch', 'archival') AND (c.fetched_at < l.labeled_at OR c.fetched_at < ?) "
+                    "AND (json_extract(c.payload, '$.legacy_survey') IS NOT NULL OR json_type(c.payload, '$.points') = 'array')",
+                    (cutoff,))
+    for r in rows:
+        slim(r["object_id"], search_archival=False)
+    return len(rows)
+
+
+def compact_hosts():
+    """Rewrite crossmatches cached before host_ids with their host candidates as ids (crossmatch.compact)."""
+    rows = db.query("SELECT object_id FROM cache WHERE kind = 'xmatch' AND json_type(payload, '$.host_candidates') = 'array' "
+                    "AND json_type(payload, '$.legacy_survey') = 'array'")
+    n = 0
+    for r in rows:
+        xm = db.cache_get(r["object_id"], "xmatch")["data"]
+        small = crossmatch.compact(xm)
+        if small is not xm:
+            db.cache_rewrite(r["object_id"], "xmatch", small)
+            n += 1
+    return n
 
 
 def _archival_failed(object_id):
@@ -185,7 +261,7 @@ def load_antares(object_id):
 
 
 # what load() fetches after ANTARES, as the vetter names them while they're still coming
-SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "crossmatch", "archival": "archival light curves"}
+SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "crossmatch"}
 
 
 def quick(object_id, labeler):
@@ -200,7 +276,9 @@ def quick(object_id, labeler):
                                                           else {"data": {"enabled": False}, "fetched_at": None})
     pending = ([name for kind, name in SLOW.items() if raw[kind] is None and kind not in off]
                + (["YSE PZ"] if raw["yse"] is None and "yse" not in off else [])
-               + (["Lasair"] if raw["lasair"] is None and "lasair" not in off else []))
+               + (["Lasair"] if raw["lasair"] is None and "lasair" not in off else [])
+               + (["Legacy Survey"] if ((raw["xmatch"] or {}).get("data") or {}).get("ls_trimmed")
+                  and "legacy_survey" not in off else []))
     return raw, pending
 
 
@@ -365,7 +443,8 @@ def evidence(object_id, raw):
         "yse_archives": yse.archives(((raw.get("yse") or {}).get("data") or {}).get("header")),
         "yse_url": ((raw.get("yse") or {}).get("data") or {}).get("url"),  # the labeler's YSE PZ page for it, if any
         # ZTF data releases and Pan-STARRS1 DR2 at the position (archival.py): total magnitudes
-        "archival": (raw.get("archival") or {}).get("data") or {"points": [], "errors": {}},
+        # (searched only when asked for: "not_searched" until then; after a label only "summary" numbers per band)
+        "archival": (raw.get("archival") or {}).get("data") or {"points": [], "errors": {}, "not_searched": True},
         "fetched_at": {k: (v or {}).get("fetched_at") for k, v in raw.items()},
     }
 

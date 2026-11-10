@@ -81,7 +81,8 @@ def _screen_one(row):
             and not rejection.first_rejection(decisions):
         ant = raw["antares"]["data"]
         try:
-            assemble._cached(oid, "archival", lambda: archival.run(ant["ra"], ant["dec"]))
+            # the rules need only the numbers per band, not the points
+            assemble._cached(oid, "archival", lambda: archival.summarize(archival.run(ant["ra"], ant["dec"])))
             decisions = rejection.apply(rejection.features(oid), screen["pipeline"], label)
         except Exception:
             pass  # no archival data: those rules see none, and keep it

@@ -482,11 +482,22 @@ def transients(labeler, also=False):
         ORDER BY l.created_at DESC""", (labeler,))
 
 
+# kind -> function applied to a cached payload as it's read (crossmatch.expand for "xmatch", registered there)
+READERS = {}
+
+
 def cache_get(object_id, kind):
     rows = query("SELECT payload, fetched_at FROM cache WHERE object_id = ? AND kind = ?", (object_id, kind))
     if not rows:
         return None
-    return {"fetched_at": rows[0]["fetched_at"], "data": json.loads(rows[0]["payload"])}
+    data = json.loads(rows[0]["payload"])
+    return {"fetched_at": rows[0]["fetched_at"], "data": READERS[kind](data) if kind in READERS else data}
+
+
+def cache_rewrite(object_id, kind, data):
+    """Replace a cached payload with a smaller form of the same fetch, keeping when it was fetched."""
+    execute("UPDATE cache SET payload = ? WHERE object_id = ? AND kind = ?",
+            (json.dumps(data, default=str), object_id, kind))
 
 
 def cache_put(object_id, kind, data):

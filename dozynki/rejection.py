@@ -18,7 +18,7 @@ import math
 from dataclasses import dataclass
 from typing import Callable
 
-from . import assemble, crossmatch, db, details
+from . import archival, assemble, crossmatch, db, details
 
 
 def _rms_offset(dets):
@@ -155,20 +155,20 @@ HOST_ZPHOT_MAX_WIDTH = 1.0  # a photo-z whose 68% interval is wider says nothing
 
 
 def _archival(raw):
-    """(points by survey, whether each survey answered) from the cached archival search; None if not fetched."""
+    """(per-band numbers by survey, whether each survey answered) from the cached archival search, whether it
+    still has its points or only archival.summarize()'s numbers; None if not searched."""
     hit = (raw.get("archival") or {}).get("data")
-    if hit is None:
+    if hit is None or hit.get("off"):
         return None, {}
-    by = {}
-    for p in hit["points"]:
-        by.setdefault(p["survey"], []).append(p)
-    return by, {s: s not in hit["errors"] for s in ("ps1", "ztf_dr")}
+    s = archival.summarize(hit)
+    return s["summary"], {survey: survey not in s["errors"] for survey in ("ps1", "ztf_dr")}
 
 
-def _ps1_mags(ps1, band):
-    """Pan-STARRS1 magnitudes in one band, or [] if fewer than PS1_MIN_POINTS (one stray detection isn't a source)."""
-    mags = [q["mag"] for q in ps1 if q["band"] == band]
-    return mags if len(mags) >= PS1_MIN_POINTS else []
+def _ps1_median(ps1, band):
+    """Pan-STARRS1's median magnitude in one band, or None with fewer than PS1_MIN_POINTS there (one stray
+    detection isn't a source). ps1 is archival.summarize()'s numbers per band."""
+    b = (ps1 or {}).get(band)
+    return b["median"] if b and b["n"] >= PS1_MIN_POINTS else None
 
 
 def _ps1_brightening(lsst, ps1):
@@ -176,26 +176,20 @@ def _ps1_brightening(lsst, ps1):
     brighter it is than in 2009-2014. "Now" is the median over the latest night with an LSST detection in a
     band Pan-STARRS1 has enough of, so neither side rests on one point. None without such a band."""
     for p in sorted(lsst, key=lambda p: p["mjd"], reverse=True):
-        old = _ps1_mags(ps1, p.get("band"))
-        if p.get("sci_mag") is None or not old:
+        old = _ps1_median(ps1, p.get("band"))
+        if p.get("sci_mag") is None or old is None:
             continue
         night = [q["sci_mag"] for q in lsst if q.get("band") == p["band"] and q.get("sci_mag") is not None
                  and math.floor(q["mjd"]) == math.floor(p["mjd"])]
-        return _median(old) - _median(night)
+        return old - _median(night)
     return None
 
 
-def _excess_rms(points):
+def _excess_rms(bands):
     """Largest scatter beyond the errors, in any band with ARCHIVAL_MIN_POINTS points (mag). The scatter is
-    1.4826 x the median absolute deviation, so a few bad epochs don't read as variability."""
-    out = []
-    for band in {p["band"] for p in points}:
-        mags = [p["mag"] for p in points if p["band"] == band]
-        if len(mags) >= ARCHIVAL_MIN_POINTS:
-            med = _median(mags)
-            scatter = 1.4826 * _median(abs(m - med) for m in mags)
-            err = _median(p["mag_err"] for p in points if p["band"] == band) or 0
-            out.append(math.sqrt(max(0.0, scatter ** 2 - err ** 2)))
+    1.4826 x the median absolute deviation (archival.summarize), so a few bad epochs don't read as variability."""
+    out = [math.sqrt(max(0.0, b["scatter"] ** 2 - (b["median_err"] or 0) ** 2))
+           for b in (bands or {}).values() if b["n"] >= ARCHIVAL_MIN_POINTS]
     return max(out, default=None)
 
 
@@ -276,13 +270,13 @@ def features(object_id):
         "mag_peak": min((p["mag"] for p in dets if p.get("mag") is not None), default=None),
         "mag_latest": max(((p["mjd"], p["mag"]) for p in dets if p.get("mag") is not None), default=(None, None))[1],
         # archival total brightness at the position (archival.py): None until searched or if the survey failed
-        "ps1_n": len(arch.get("ps1", [])) if arch is not None and answered["ps1"] else None,
-        "ps1_brightening": _ps1_brightening(lsst, arch.get("ps1", [])) if arch is not None and answered["ps1"] else None,
-        "ps1_median_mag_r": _median(_ps1_mags(arch.get("ps1", []), "r")) if arch is not None and answered["ps1"] else None,
+        "ps1_n": sum(b["n"] for b in arch.get("ps1", {}).values()) if arch is not None and answered["ps1"] else None,
+        "ps1_brightening": _ps1_brightening(lsst, arch.get("ps1")) if arch is not None and answered["ps1"] else None,
+        "ps1_median_mag_r": _ps1_median(arch.get("ps1"), "r") if arch is not None and answered["ps1"] else None,
         "host_z_phot": host_z,
         "host_mag_r": host_mag,
         "host_size_arcsec": host_size,
-        "ztf_dr_excess_rms": _excess_rms(arch.get("ztf_dr", [])) if arch is not None and answered["ztf_dr"] else None,
+        "ztf_dr_excess_rms": _excess_rms(arch.get("ztf_dr")) if arch is not None and answered["ztf_dr"] else None,
         "tns_listed": tns_listed,
         "tns_classified": tns_classified,
         "color_gr_equiv": color,

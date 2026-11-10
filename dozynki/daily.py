@@ -460,6 +460,12 @@ def _prune_cache():
         n = db.prune_cache(CACHE_DAYS, examples.pick_ids())
         if n:
             print(f"[cache] dropped {n} cached fetches older than {CACHE_DAYS:g} days")
+        n = assemble.slim_labeled(CACHE_DAYS)  # labeled objects opened again since: Legacy Survey list, archival points
+        if n:
+            print(f"[cache] trimmed {n} labeled objects' crossmatch / archival search")
+        n = assemble.compact_hosts()  # crossmatches cached before host candidates were stored as ids
+        if n:
+            print(f"[cache] stored host candidates as ids in {n} crossmatches")
     except Exception as e:
         print(f"[cache] clean-up failed: {type(e).__name__}: {e}")
 

@@ -868,7 +868,7 @@ function renderLightcurve(ev) {
     });
   }
   traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival));
-  $("#lc-archival").textContent = archivalNote(ev.archival);
+  renderArchivalNote(ev.archival);
   if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; return; }
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--ink"), line = css.getPropertyValue("--line");
@@ -1298,7 +1298,10 @@ function attachHostPicker(xm) {
 }
 
 function hostFrom(s) {
-  return { catalog: "ls_dr10", ls_id: String(s.ls_id), ra: s.ra, dec: s.dec, sep: s.sep, d_dlr: s.d_dlr, z_phot_median: s.z_phot_median, z_spec: s.z_spec, type: s.type };
+  // the label keeps the chosen host whole: a labeled object's crossmatch keeps only its best-ranked host
+  return { catalog: "ls_dr10", ls_id: String(s.ls_id), ra: s.ra, dec: s.dec, sep: s.sep, d_dlr: s.d_dlr, type: s.type,
+           mag_g: s.mag_g, mag_r: s.mag_r, mag_z: s.mag_z, shape_r: s.shape_r, z_phot_median: s.z_phot_median,
+           z_phot_l68: s.z_phot_l68, z_phot_u68: s.z_phot_u68, z_spec: s.z_spec };
 }
 
 // Crossmatch tables show their first (nearest) XM_SHOWN rows; "show more" opens one for the object on screen,
@@ -1650,12 +1653,49 @@ function archivalTraces(arch) {
   });
 }
 
-// Under the light curve: how many archival points there are, and which surveys couldn't be reached.
+// Under the light curve: how many archival points there are and which surveys couldn't be reached, with a
+// button to search (archival light curves are searched only when asked for) or, for a labeled object whose
+// points weren't kept (only numbers per band), to search again and plot them.
 function archivalNote(arch) {
   if (!arch || arch.off) return "";
-  const n = (s) => arch.points.filter((p) => p.survey === s).length;
+  if (arch.not_searched) return "Archival light curves (ZTF DR, PS1) not searched yet.";
+  const n = (s) => arch.points ? arch.points.filter((p) => p.survey === s).length
+    : Object.values(arch.summary?.[s] || {}).reduce((t, b) => t + b.n, 0);
   const counts = Object.entries(ARCHIVAL).map(([s, a]) => arch.errors[s] ? `${a.name} unavailable` : `${a.name} ${n(s)}`);
-  return `Archival at the position (sci mag view): ${counts.join(", ")}.`;
+  return `Archival at the position (sci mag view): ${counts.join(", ")}${archivalToPlot(arch) ? " (counts only; load to plot)" : ""}.`;
+}
+
+// a labeled object's archival summary with points worth searching again for, or a survey that failed
+function archivalToPlot(arch) {
+  return !arch.points && (Object.keys(arch.summary || {}).length > 0 || Object.keys(arch.errors || {}).length > 0);
+}
+
+function renderArchivalNote(arch) {
+  const el = $("#lc-archival");
+  el.textContent = archivalNote(arch);
+  if (!arch || arch.off || arch.points || (!arch.not_searched && !archivalToPlot(arch))) return;
+  const b = document.createElement("button");
+  b.className = "small";
+  b.style.marginLeft = "6px";
+  b.textContent = arch.not_searched ? "Load archival" : "Load to plot";
+  b.title = "Search ZTF data releases and Pan-STARRS1 at the position (5–30 s the first time)";
+  b.onclick = loadArchival;
+  el.append(b);
+}
+
+async function loadArchival() {
+  if (!cur) return;
+  const oid = cur.evidence.object_id;
+  $("#lc-archival").textContent = "Searching ZTF data releases and Pan-STARRS1…";
+  try {
+    const arch = await api(`/api/object/${encodeURIComponent(oid)}/archival`, { method: "POST" });
+    if (cur?.evidence.object_id !== oid) return;  // moved on meanwhile
+    cur.evidence.archival = arch;
+    if (lcMode !== "sci" && arch.points.length) setLcMode("sci");  // archival points are total magnitudes
+    else renderLightcurve(cur.evidence);
+  } catch (e) {
+    if (cur?.evidence.object_id === oid) { renderArchivalNote(cur.evidence.archival); toast(`Archival search failed: ${e.message}`, 5000); }
+  }
 }
 
 // ---------- commit ----------

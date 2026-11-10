@@ -125,13 +125,13 @@ def test_cold_open_breakdown(stubbed, monkeypatch):
 
     # each component took what it was given; local work (evidence, opinions) is negligible
     assert t.total("antares.get_locus") == pytest.approx(DELAY["locus"], abs=SLACK)
-    assert t.total("archival.run") == pytest.approx(max(DELAY["archival_ztf"], DELAY["archival_ps1"]), abs=SLACK)
+    assert t.total("archival.run") == 0  # searched only when the vetter asks (assemble.load_archival)
     assert t.total("assemble.evidence") + t.total("assemble.opinions") < 0.05
 
 
 def test_cold_open_waits_in_this_order(stubbed):
     """The current shape: ANTARES (locus, then one thumbnail call per survey with detections), then ALeRCE,
-    Fink, Babamul, crossmatch and archival (its ZTF and PS1 at once) together, then YSE PZ.
+    Fink, Babamul and crossmatch together, then YSE PZ. The archival search waits until someone asks for it.
 
     If this starts failing because the total dropped, the pipeline got more parallel: update the expected sum.
     """
@@ -141,20 +141,20 @@ def test_cold_open_waits_in_this_order(stubbed):
     took = time.perf_counter() - t0
     # the stub light curve has LSST and ZTF detections, so two thumbnail calls
     antares_part = DELAY["locus"] + 2 * DELAY["thumbs"]
-    parallel_part = max(DELAY["alerce"], DELAY["fink"], DELAY["babamul"], DELAY["xmatch"], DELAY["archival_ztf"], DELAY["archival_ps1"])
+    parallel_part = max(DELAY["alerce"], DELAY["fink"], DELAY["babamul"], DELAY["xmatch"])
     expected = antares_part + parallel_part + DELAY["yse"]
     print(f"\ncold open {took:.3f} s; expected {antares_part:.2f} ANTARES + {parallel_part:.2f} parallel + {DELAY['yse']:.2f} YSE PZ")
     assert took == pytest.approx(expected, abs=SLACK)
 
 
 def test_the_parallel_group_overlaps(stubbed):
-    """ALeRCE, Fink, Babamul, crossmatch and archival run side by side: the group costs its slowest member, not the sum."""
+    """ALeRCE, Fink, Babamul and crossmatch run side by side: the group costs its slowest member, not the sum."""
     oid = _queued()
     t0 = time.perf_counter()
     assemble.load(oid)
     took = time.perf_counter() - t0 - DELAY["locus"] - 2 * DELAY["thumbs"]
-    serial = DELAY["alerce"] + DELAY["fink"] + DELAY["babamul"] + DELAY["xmatch"] + DELAY["archival_ztf"] + DELAY["archival_ps1"]
-    assert took < serial - 0.3
+    serial = DELAY["alerce"] + DELAY["fink"] + DELAY["babamul"] + DELAY["xmatch"]
+    assert took < serial - 0.2
 
 
 def test_cached_open_is_fast(stubbed):
@@ -227,9 +227,9 @@ def test_a_dead_catalog_host_costs_the_probe_not_the_query_timeout(monkeypatch):
     assert set(crossmatch._down) == {"gaia", "simbad"}
 
 
-def test_a_cached_open_doesnt_retry_a_recent_archival_failure(stubbed, monkeypatch):
+def test_a_cached_archival_search_doesnt_retry_a_recent_failure(stubbed, monkeypatch):
     """A survey that failed (IRSA answering everything with an error) is retried once the failure is older than
-    archival.DOWN_SECONDS, not on every open of an already-cached object."""
+    archival.DOWN_SECONDS, not every time the vetter asks for the archival light curves again."""
     calls = []
 
     def broken(ra, dec):
@@ -239,16 +239,18 @@ def test_a_cached_open_doesnt_retry_a_recent_archival_failure(stubbed, monkeypat
     monkeypatch.setitem(archival.SURVEYS, "ztf_dr", broken)
     oid = _queued()
     _open(oid)
+    assert calls == []  # opening an object doesn't search
+    assemble.load_archival(oid)
     assert len(calls) == 1
     t0 = time.perf_counter()
-    _open(oid)
-    _open(oid)
+    assemble.load_archival(oid)
+    assemble.load_archival(oid)
     assert len(calls) == 1
     assert time.perf_counter() - t0 < min(DELAY.values())
 
     db.execute("UPDATE cache SET fetched_at = '2000-01-01T00:00:00+00:00' WHERE object_id = ? AND kind = 'archival'", (oid,))
     archival._down.clear()  # DOWN_SECONDS have passed for the survey too
-    _open(oid)
+    assemble.load_archival(oid)
     assert len(calls) == 2
 
 
@@ -288,7 +290,7 @@ def test_quick_shows_the_light_curve_before_the_rest(stubbed):
     took = time.perf_counter() - t0
     print(f"\nquick open {took:.3f} s")
     assert took == pytest.approx(DELAY["locus"] + 2 * DELAY["thumbs"], abs=SLACK)
-    assert pending == ["ALeRCE", "Fink", "Babamul", "crossmatch", "archival light curves", "YSE PZ"]
+    assert pending == ["ALeRCE", "Fink", "Babamul", "crossmatch", "YSE PZ"]
     ev = assemble.evidence(oid, raw)
     assert len(ev["points"]) == 500 and ev["thumbs"] and ev["xmatch"] is None
     assemble.opinions(raw)  # blind mode off shows opinions straight away: they must build from the partial data

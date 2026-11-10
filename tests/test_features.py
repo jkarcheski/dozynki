@@ -1,10 +1,15 @@
 """Archival and host features (rejection.py): placeholders, noise and stray points don't become values."""
 
-from dozynki import rejection
+from dozynki import archival, rejection
+
+
+def bands(points, survey="ps1"):
+    """Points as the rules read them: archival.summarize()'s numbers per band."""
+    return archival.summarize({"points": [{"survey": survey, "mjd": 1.0, **p} for p in points]})["summary"].get(survey, {})
 
 
 def ps1(band, *mags):
-    return [{"survey": "ps1", "band": band, "mag": m, "mag_err": 0.05} for m in mags]
+    return bands([{"band": band, "mag": m, "mag_err": 0.05} for m in mags])
 
 
 def lsst(mjd, band, sci_mag):
@@ -36,8 +41,8 @@ def test_no_host_is_all_missing():
 
 
 def test_ps1_needs_three_points_in_the_band():
-    assert rejection._ps1_mags(ps1("r", 20.0, 20.1), "r") == []
-    assert rejection._ps1_mags(ps1("r", 20.0, 20.1, 20.2), "r") == [20.0, 20.1, 20.2]
+    assert rejection._ps1_median(ps1("r", 20.0, 20.1), "r") is None
+    assert rejection._ps1_median(ps1("r", 20.0, 20.1, 20.2), "r") == 20.1
 
 
 def test_ps1_brightening_never_mixes_bands():
@@ -55,16 +60,16 @@ def test_ps1_brightening_uses_the_latest_night_median():
 def test_excess_rms_ignores_a_few_bad_epochs():
     steady = [{"band": "r", "mag": 18.0 + 0.01 * (i % 3), "mag_err": 0.02} for i in range(30)]
     spiked = steady + [{"band": "r", "mag": 14.0, "mag_err": 0.02}, {"band": "r", "mag": 22.0, "mag_err": 0.02}]
-    assert rejection._excess_rms(spiked) < 0.02
+    assert rejection._excess_rms(bands(spiked, "ztf_dr")) < 0.02
 
 
 def test_excess_rms_sees_real_variability():
     varying = [{"band": "g", "mag": 18.0 + 0.3 * (-1) ** i, "mag_err": 0.02} for i in range(30)]
-    assert rejection._excess_rms(varying) > 0.25
+    assert rejection._excess_rms(bands(varying, "ztf_dr")) > 0.25
 
 
 def test_excess_rms_needs_enough_points():
-    assert rejection._excess_rms([{"band": "r", "mag": 18.0 + i, "mag_err": 0.02} for i in range(5)]) is None
+    assert rejection._excess_rms(bands([{"band": "r", "mag": 18.0 + i, "mag_err": 0.02} for i in range(5)], "ztf_dr")) is None
 
 
 def det(mjd, band, mag, survey="lsst", err=0.05):

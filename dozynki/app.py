@@ -140,9 +140,11 @@ def _nav(active, request):
     # Help (tour.js) opens the guided tours; it and the profile link share the header's top-right corner
     help_ = ('<button type="button" class="help-btn" aria-haspopup="menu" aria-expanded="false" '
              'title="Guided tours of DOZYNKI and of this page">Help</button>')
-    return (f'<nav class="tabs"><a href="/" class="brand">DOZYNKI</a>{tabs}{stale}</nav>{find}'
+    return (f'<nav class="tabs"><a href="/" class="brand">Dozynki</a>{tabs}{stale}</nav>{find}'
             f'<div class="corner">{help_}{who}</div>'
             '<link rel="stylesheet" href="/static/tour.css">'
+            # the title's font, Playwrite Polska: only the letters of "Dozynki" are downloaded, a few kB
+            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playwrite+PL&text=Dozynki&display=swap">'
             '<script src="/static/daily-alert.js" defer></script><script src="/static/find.js" defer></script>'
             '<script src="/static/tour.js" defer></script>')
 
@@ -699,6 +701,17 @@ def get_object(object_id: str, request: Request, refresh: bool = False, quick: b
     }
 
 
+@app.post("/api/object/{object_id}/archival")
+def object_archival(object_id: str, request: Request, refresh: bool = False):
+    """The archival light curves at the object's position (ZTF data releases, Pan-STARRS1), searched only when
+    the vetter asks: 5-30 s the first time (assemble.load_archival)."""
+    if not db.get_queue_item(object_id):
+        raise HTTPException(404, "not in queue")
+    if "archival" in switches.off(_who(request)):
+        raise HTTPException(409, "archival light curves are switched off in your Sources")
+    return assemble.load_archival(object_id, refresh)
+
+
 @app.get("/api/reveal/{object_id}")
 def reveal(object_id: str, request: Request):
     if _blind(request) and not _has_blind_label(object_id, _who(request)):
@@ -766,6 +779,8 @@ def post_label(body: Label, request: Request):
         }
     )
     db.set_status(body.object_id, who, "watch" if WATCH_FLAG in body.flags else "labeled")
+    # what can be looked up again goes now it's labeled: the Legacy Survey list and the archival points
+    assemble.slim_in_background(body.object_id, search_archival="archival" not in switches.off(who))
     # A transient label on a known SN / TNS object (or a TDE or nova) is a needle in the haystack.
     # Any other label on an object ANTARES matched to TNS caches the match too, for the compare page's TNS source.
     found = None

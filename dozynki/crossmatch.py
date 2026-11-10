@@ -18,6 +18,7 @@ from astropy import units as u
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 
+from . import db
 from .config import DATALAB_ANON_TOKEN, DATALAB_QUERY, HTTP_TIMEOUT, XMATCH_RADIUS_ARCSEC
 
 QUERY_TIMEOUT = 45
@@ -258,10 +259,67 @@ def _jobs(ra, dec, radius):
     }
 
 
+MAX_HOSTS = 5
+# What a trimmed crossmatch keeps of its best host, for the rules (rejection.features), the similar page and
+# the export: position, offset, DLR, type, r magnitude, size and photo-z.
+TOP_HOST_FIELDS = ("ls_id", "ra", "dec", "sep", "d_dlr", "type", "mag_r", "shape_r",
+                   "z_phot_median", "z_phot_l68", "z_phot_u68", "z_spec")
+
+
 def _with_hosts(out):
+    """Rank the Legacy Survey galaxies by DLR, stored as their ls_ids (host_ids) so each is kept once, in
+    legacy_survey; expand() turns them back into host_candidates when the crossmatch is read."""
+    out = {k: v for k, v in out.items() if k != "host_candidates"}
     galaxies = [g for g in out.get("legacy_survey") or [] if g.get("d_dlr") is not None]
-    out["host_candidates"] = sorted(galaxies, key=lambda g: g["d_dlr"])[:5]
+    out["host_ids"] = [g["ls_id"] for g in sorted(galaxies, key=lambda g: g["d_dlr"])[:MAX_HOSTS]]
     return out
+
+
+def expand(xm):
+    """A cached crossmatch as everything reads it: host_candidates as full Legacy Survey rows, best first.
+    Crossmatches cached before host_ids keep the host_candidates they were stored with, as do trimmed ones."""
+    if not isinstance(xm, dict) or "host_ids" not in xm:
+        return xm
+    by_id = {g["ls_id"]: g for g in xm.get("legacy_survey") or []}
+    out = {k: v for k, v in xm.items() if k != "host_ids"}
+    out["host_candidates"] = [by_id[i] for i in xm["host_ids"] if i in by_id]
+    return out
+
+
+def compact(xm):
+    """A crossmatch as it is stored: host candidates as host_ids where its Legacy Survey list has them."""
+    if not isinstance(xm, dict) or xm.get("ls_trimmed") or xm.get("legacy_survey") is None or "host_candidates" not in xm:
+        return xm
+    ids = {g["ls_id"] for g in xm["legacy_survey"]}
+    if not all(h.get("ls_id") in ids for h in xm["host_candidates"]):
+        return xm
+    out = {k: v for k, v in xm.items() if k != "host_candidates"}
+    out["host_ids"] = [h["ls_id"] for h in xm["host_candidates"]]
+    return out
+
+
+def trim(xm):
+    """A labeled object's crossmatch without its Legacy Survey list, which can be looked up again (fill_trimmed):
+    only the best host's TOP_HOST_FIELDS are kept, for the rules. The host the labeler chose is in the label."""
+    xm = expand(xm)
+    if not isinstance(xm, dict) or xm.get("ls_trimmed") or xm.get("legacy_survey") is None:
+        return xm
+    top = (xm.get("host_candidates") or [])[:1]
+    out = {k: v for k, v in xm.items() if k not in ("legacy_survey", "host_candidates", "host_ids")}
+    return out | {"legacy_survey": None, "ls_trimmed": True,
+                  "host_candidates": [{k: h.get(k) for k in TOP_HOST_FIELDS} for h in top]}
+
+
+def fill_trimmed(xm):
+    """A trimmed crossmatch with its Legacy Survey list looked up again (for the vetter); unchanged if that fails."""
+    if not xm.get("ls_trimmed"):
+        return xm
+    try:
+        rows = legacy_survey(xm["ra"], xm["dec"], xm["radius_arcsec"])
+    except Exception:
+        return xm
+    out = {k: v for k, v in xm.items() if k not in ("ls_trimmed", "host_candidates")}
+    return _with_hosts(out | {"legacy_survey": rows})
 
 
 OFF = "switched off"  # a catalog's error when the labeler who loaded the object had it off (switches.py)
@@ -303,3 +361,6 @@ def run_skybot(ra, dec, detection_mjds):
             jobs[label] = (skybot, (ra, dec, mjd, 60))
     out = {"epochs": {"first": min(detection_mjds, default=None), "last": max(detection_mjds, default=None)}, "errors": {}}
     return _run_jobs(jobs, out) if jobs else out
+
+
+db.READERS["xmatch"] = expand  # every cache read of a crossmatch gets its host_candidates back

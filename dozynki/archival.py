@@ -8,8 +8,11 @@ Two position searches, neither needing a login:
 Both are total brightness, so the vetter draws them in the sci mag view only. Detections only: neither
 service gives upper limits.
 
-A failed survey is reported in `errors` and retried when the object is loaded once the failure is older than
-DOWN_SECONDS (assemble.py). The two surveys are searched at the same time, and after any failure a survey
+The search runs only when someone asks: the vetter's "Load archival" button, a filter with an archival rule
+(screen.py), or a new label (assemble.slim), which keeps only summarize()'s per-band numbers, all the rules
+need. The points are kept while nobody has labeled the object, so the vetter can draw them.
+
+A failed survey is reported in `errors` and retried once the failure is older than DOWN_SECONDS. The two surveys are searched at the same time, and after any failure a survey
 is skipped for DOWN_SECONDS, so an outage doesn't stall every object.
 """
 
@@ -94,3 +97,34 @@ def run(ra, dec):
             if error:
                 out["errors"][name] = error
     return out
+
+
+def _median(values):
+    vals = sorted(v for v in values if v is not None)
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+
+
+def summarize(data):
+    """An archival search as numbers per survey and band, without the points: n, median and mean magnitude,
+    scatter (1.4826 x the median absolute deviation), median error and the first and last MJD. Already
+    summarized searches come back as they are."""
+    if data is None or "summary" in data:
+        return data
+    by = {}
+    for p in data.get("points") or []:
+        by.setdefault(p["survey"], {}).setdefault(p["band"], []).append(p)
+    summary = {}
+    for survey, bands in by.items():
+        for band, pts in bands.items():
+            mags = [p["mag"] for p in pts]
+            med = _median(mags)
+            summary.setdefault(survey, {})[band] = {
+                "n": len(pts), "median": med, "mean": sum(mags) / len(mags),
+                "scatter": 1.4826 * _median(abs(m - med) for m in mags),
+                "median_err": _median(p.get("mag_err") for p in pts),
+                "mjd": [min(p["mjd"] for p in pts), max(p["mjd"] for p in pts)],
+            }
+    return {"summary": summary, "errors": data.get("errors") or {}}

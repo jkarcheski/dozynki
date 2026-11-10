@@ -47,9 +47,10 @@ def catalogs(object_id):
 
 def hosts(object_id):
     """Legacy Survey host candidates, best (lowest DLR) first: from the full crossmatch if
-    cached and Legacy Survey answered, else from ls_hosts; None if neither has them."""
+    cached and Legacy Survey answered (a labeled object's trimmed one keeps the best), else from ls_hosts;
+    None if neither has them."""
     xm = (db.cache_get(object_id, "xmatch") or {}).get("data")
-    if xm and xm.get("legacy_survey") is not None:
+    if xm and (xm.get("legacy_survey") is not None or xm.get("ls_trimmed")):
         return xm.get("host_candidates") or []
     hit = db.cache_get(object_id, HOSTS)
     return hit["data"] if hit else None

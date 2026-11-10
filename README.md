@@ -35,9 +35,9 @@ cp .env.example .env    # add Babamul token (optional) and your labeler name
 2. **Blind pass** - the combined ZTF+LSST light curve
    (difference flux on a common nJy scale), ANTARES cutouts, a Legacy Survey DR10 field image, and an
    *independent* crossmatch (LS DR10 with photo-z and DLR host ranking, Gaia DR3,
-   PS1, Milliquas, SIMBAD, NED, optional SkyBoT). In the sci mag view the light curve also shows
-   archival photometry at the position: ZTF data releases (IRSA) and Pan-STARRS1 DR2 single-epoch
-   detections (MAST), total magnitudes for events that never reached TNS.
+   PS1, Milliquas, SIMBAD, NED, optional SkyBoT). **Load archival** under the light curve searches the
+   position's archival photometry (5–30 s): ZTF data releases (IRSA) and Pan-STARRS1 DR2 single-epoch
+   detections (MAST), total magnitudes for events that never reached TNS, drawn in the sci mag view.
 3. **Reveal** – committing a label reveals broker opinions: ALeRCE
    classifier probabilities (each classifier version separately), Fink's per-alert
    classifier scores (CATS broad class, SuperNNova SN vs others, early SN Ia), LSST
@@ -56,6 +56,16 @@ cp .env.example .env    # add Babamul token (optional) and your labeler name
    neither fetched for you nor shown to you, so a slow or unreachable one stops holding up your objects. Others
    still get it: a catalog you skip is filled in when someone who has it on opens the object, unless it has
    been labeled (its crossmatch then stays the evidence it was labeled with).
+
+   **What a label keeps.** Once an object is labeled, what can be looked up again leaves the cache: the
+   crossmatch drops its Legacy Survey list but keeps the best-ranked host's position, offset, DLR, magnitude,
+   size and photo-z for the filter rules (the host you chose is saved whole in your label), and the archival
+   search keeps only numbers per survey and band (count, median, scatter, typical error, dates), which is all
+   the archival rules use. A labeled object is searched for those numbers in the background if nobody loaded
+   its archival photometry. Reopening it looks Legacy Survey up again, and **Load to plot** searches the
+   archival photometry again to draw it. The cache clean-up (every 6 hours) trims objects reopened since
+   their label once they're `DOZYNKI_CACHE_DAYS` old, and drops other cached fetches nobody labeled, listed,
+   watched or sampled at random after that long (default 4 days).
 4. **Revise (optional)** – committing again stores a separate `revealed` label.
    Both are kept, so you can measure how much brokers shift your labels.
 
