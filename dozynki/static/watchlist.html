@@ -19,12 +19,14 @@
     <div class="card-head">
       <h2>Watchlist <span id="count" class="muted"></span> <details class="info"><summary title="More info">i</summary><div class="info-body">Objects you labeled with "Watch for more data" and haven't relabeled without it. Detections and latest mag
       (difference-image magnitude of the newest detection) come from the light curve as last fetched; "Recheck for new alerts" refreshes it.
+      TNS is ANTARES's match to its copy of TNS public objects, as of the last check ("Check TNS" asks again); a new report can take a while to appear there.
       Click a column heading to sort. Dates are UTC; "since last night" starts at yesterday's date. Open an object to give it a follow-up label.</div></details></h2>
       <span class="watch-controls">
         <span class="muted">flagged</span>
         <span class="seg" id="range"><button data-v="night" class="on">since last night</button><button data-v="week">past week</button><button data-v="all">all</button></span>
         <label class="muted">since <input type="date" id="since"></label>
         <button id="recheck" title="Re-poll ANTARES for watched objects; ones with new alerts return to the vetter queue">Recheck for new alerts</button>
+        <button id="tns-check" title="Ask ANTARES afresh which watched objects it matches to a TNS object">Check TNS</button>
         <button id="csv" class="primary" title="The selected rows, or every row shown when none are selected">Download CSV</button>
         <button id="txt" class="primary" title="The same rows as tab-separated text">Download TXT</button>
       </span>
@@ -34,10 +36,29 @@
       <label class="muted">detections <input type="number" id="ndet-min" min="0" step="1" placeholder="min"> – <input type="number" id="ndet-max" min="0" step="1" placeholder="max"></label>
       <label class="muted">latest mag <input type="number" id="mag-min" step="0.1" placeholder="min"> – <input type="number" id="mag-max" step="0.1" placeholder="max"></label>
       <label class="muted">Dec <input type="number" id="dec-min" min="-90" max="90" step="1" placeholder="min"> – <input type="number" id="dec-max" min="-90" max="90" step="1" placeholder="max"></label>
+      <span class="muted">TNS</span>
+      <span class="seg" id="tns-filter"><button data-v="" class="on">any</button><button data-v="none" title="Checked, and ANTARES matches it to no TNS object: not reported yet">no match</button><button data-v="matched">matched</button><button data-v="unchecked">not checked</button></span>
       <button id="clear-filters" class="small">Clear</button>
+      <label class="preview-toggle" title="Cutouts of the latest detection and a small light curve on each row"><input type="checkbox" id="previews"> cutouts &amp; light curves</label>
     </div>
     <div class="tablewrap"><table id="list"></table></div>
     <div id="err" class="err"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>Check a list against TNS <span id="lookup-count" class="muted"></span></h2>
+      <span id="lookup-tools" class="watch-controls" hidden>
+        <span class="seg" id="lookup-filter"><button data-v="" class="on">all</button><button data-v="none">no TNS match</button><button data-v="matched">matched</button><button data-v="unchecked">not found</button></span>
+        <button id="lookup-csv" class="primary" title="The rows shown">Download CSV</button>
+        <button id="lookup-txt" class="primary" title="The rows shown, as tab-separated text">Download TXT</button>
+      </span>
+    </div>
+    <textarea id="lookup-text" rows="6" spellcheck="false"
+      placeholder="One object per line: an ANTARES locus URL or ID anywhere in the line (the rest of the line is kept as a note), an LSST diaObjectId, an alert ID, or RA Dec"></textarea>
+    <div class="watch-controls"><button id="lookup-go">Check against TNS</button>
+      <span class="hint">Asks ANTARES which TNS public object each one matches. Nothing is saved, besides refreshing the TNS match of objects already in DOZYNKI.</span></div>
+    <div class="tablewrap"><table id="lookup-list"></table></div>
   </section>
 </main>
 <div id="toast"></div>

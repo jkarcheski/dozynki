@@ -16,7 +16,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
-from . import assemble, db
+from . import assemble, db, lists
 from .brokers import antares
 
 CATALOG = "tns_public_objects"  # ANTARES's catalog name, in a locus's catalogs
@@ -180,3 +180,89 @@ def check_tns():
     with ThreadPoolExecutor(max_workers=8) as pool:
         matched = sum(pool.map(one, rows))
     return {"checked": len(rows) - len(errors), "matched": matched, "errors": errors, "checked_at": db.now()}
+
+
+# ---------- TNS status of watched objects, and of a pasted list ----------
+
+def status_of(object_id):
+    """{tns: "matched" | "none" | None (never checked), tns_name, tns_type, tns_checked_at} for one object: its cached
+    TNS matches, else whether its cached ANTARES payload listed a TNS match (then the name is unknown until checked)."""
+    c = db.cache_get(object_id, "tns")
+    if c is not None:
+        m = best(c["data"])
+        return {"tns": "matched" if m else "none", "tns_name": m and m["name"], "tns_type": m and m.get("type"),
+                "tns_checked_at": c["fetched_at"]}
+    a = db.cache_get(object_id, "antares")
+    if a is None:
+        return {"tns": None, "tns_name": None, "tns_type": None, "tns_checked_at": None}
+    return {"tns": "matched" if listed(a["data"]) else "none", "tns_name": None, "tns_type": None, "tns_checked_at": a["fetched_at"]}
+
+
+def check_objects(object_ids):
+    """Ask ANTARES afresh for these queued objects' TNS matches and cache them; {object_id: error} for the ones it couldn't."""
+    loci = {r["object_id"]: r["antares_locus"] for r in db.query(
+        f"SELECT object_id, antares_locus FROM queue WHERE object_id IN ({','.join('?' * len(object_ids))})", object_ids)}
+    errors = {}
+
+    def one(oid):
+        if not loci.get(oid):
+            errors[oid] = "no ANTARES locus"
+            return
+        try:
+            tns_for(oid, loci[oid])
+        except Exception as e:
+            errors[oid] = f"{type(e).__name__}: {e}"
+
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        list(pool.map(one, object_ids))
+    return errors
+
+
+MAX_LOOKUP = 500
+LOCUS_IN_TEXT = re.compile(r"ANT\d{4}[a-z0-9]+")
+NUMBERING = re.compile(r"^\s*\d+[.)]\s+")
+
+
+def _lookup_entry(line):
+    """A pasted line as (parsed entry, note): a locus ID anywhere in it (an ANTARES URL, say) is the object and the
+    rest of the line is the note; otherwise the line, less any "12." numbering, is read as a list line (lists.parse)."""
+    if m := LOCUS_IN_TEXT.search(line):
+        note = re.sub(r"https?://\S*|ANT\d{4}[a-z0-9]+", " ", NUMBERING.sub("", line))
+        return {"entry": m[0], "kind": "locus", "id": m[0]}, " ".join(note.split()).strip(" -–:,")
+    return lists.parse(NUMBERING.sub("", line)), ""
+
+
+def _lookup_one(i, line):
+    e, note = _lookup_entry(line)
+    out = {"line": i, "entry": e["entry"], "note": note, "locus_id": None, "object_id": None, "ra": None, "dec": None,
+           "matches": [], "error": None}
+    try:
+        loc = lists.resolve(e, lists.DEFAULT_RADIUS_ARCSEC)["loc"]
+        out.update(locus_id=loc["locus_id"], object_id=loc["dia_object_id"] and str(loc["dia_object_id"]), ra=loc["ra"], dec=loc["dec"])
+        if not loc["locus_id"]:
+            raise LookupError("ANTARES's search is failing, so its TNS match can't be read")
+        out["matches"] = antares.tns_matches(loc["locus_id"])
+        if out["object_id"] and db.get_queue_item(out["object_id"]):
+            db.cache_put(out["object_id"], "tns", out["matches"])
+    except LookupError as err:
+        out["error"] = str(err)
+    except Exception as err:
+        out["error"] = f"lookup failed ({type(err).__name__})"
+    return out
+
+
+def lookup(text):
+    """Every object named in text (ANTARES locus URLs or IDs anywhere in a line, or any list line lists.py reads)
+    with the TNS objects ANTARES matched it to, in order. Nothing is stored, except refreshing the TNS match
+    cached for objects already in the queue."""
+    lines = [l for l in text.splitlines() if l.strip() and not l.strip().startswith("#")]
+    if len(lines) > MAX_LOOKUP:
+        raise ValueError(f"at most {MAX_LOOKUP} lines at a time")
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        rows = list(pool.map(_lookup_one, range(1, len(lines) + 1), lines))
+    for r in rows:
+        m = best(r["matches"])
+        r.update(tns="matched" if m else (None if r["error"] else "none"), tns_name=m and m["name"], tns_type=m and m.get("type"),
+                 tns_discovered=m and m.get("discovered"), tns_reported=m and m.get("reported"),
+                 tns_reporting_group=m and m.get("reporting_group"), tns_sep=m and m.get("sep"), n_tns=len(r.pop("matches")))
+    return {"objects": rows, "checked_at": db.now()}

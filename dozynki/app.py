@@ -804,12 +804,14 @@ def watch_recheck(request: Request):
 
 
 WATCHLIST_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
-                     "subclass", "confidence", "flags", "notes", "phase", "flagged_at"]
+                     "subclass", "confidence", "flags", "notes", "phase", "flagged_at", "tns", "tns_name", "tns_type",
+                     "tns_checked_at"]
 
 
 def _watchlist(request, since):
-    """Your watched objects, each with its detection count and latest detected magnitude from the cached light curve."""
-    return _with_last_detection(db.watchlist(_who(request), _since(since)))
+    """Your watched objects, each with its detection count and latest detected magnitude from the cached light curve,
+    and its TNS match as last checked (tns.status_of)."""
+    return [r | tns.status_of(r["object_id"]) for r in _with_last_detection(db.watchlist(_who(request), _since(since)))]
 
 
 def _with_last_detection(rows):
@@ -827,10 +829,21 @@ def _since(since):
     return since or None
 
 
+def _preview(object_id):
+    """What the watchlist draws beside a row: the cutout URLs ANTARES gave for the latest detection (images load from
+    ANTARES's storage, not through this server) and the cached detections as [mjd, band, mag, mag_err]."""
+    cached = db.cache_get(object_id, "antares")
+    points = cached["data"]["points"] if cached else []
+    return {"thumbs": similar._thumbs(object_id),
+            "lc": [[p["mjd"], p.get("band"), p["mag"], p.get("mag_err")] for p in points
+                   if p["kind"] == "detection" and p.get("mag") is not None]}
+
+
 @app.get("/api/watchlist")
-def watchlist(request: Request, since: str = ""):
-    """Your watched objects, with the label that put each on the list."""
-    return {"objects": _watchlist(request, since)}
+def watchlist(request: Request, since: str = "", previews: bool = False):
+    """Your watched objects, with the label that put each on the list; previews=true adds cutouts and light curves."""
+    rows = _watchlist(request, since)
+    return {"objects": [r | _preview(r["object_id"]) for r in rows] if previews else rows}
 
 
 def _table_download(rows, columns, stem, ext):
@@ -853,6 +866,31 @@ def _table_download(rows, columns, stem, ext):
 def watchlist_download(request: Request, ext: Literal["csv", "txt"], since: str = ""):
     """The same list as a CSV or tab-separated text download."""
     return _table_download(_watchlist(request, since), WATCHLIST_COLUMNS, f"watchlist{'_since_' + since if since else ''}", ext)
+
+
+class TnsCheck(BaseModel):
+    object_ids: list[str]
+
+
+@app.post("/api/tns/check-objects")
+def tns_check_objects(body: TnsCheck):
+    """Ask ANTARES afresh for these objects' TNS matches (the watchlist's "Check TNS")."""
+    ids = list(dict.fromkeys(body.object_ids))[:1000]
+    errors = tns.check_objects(ids) if ids else {}
+    return {"checked": len(ids) - len(errors), "errors": errors}
+
+
+class TnsLookup(BaseModel):
+    text: str
+
+
+@app.post("/api/tns/lookup")
+def tns_lookup(body: TnsLookup):
+    """The TNS objects ANTARES matched to each object in a pasted list (locus URLs or IDs, alert IDs, coordinates)."""
+    try:
+        return tns.lookup(body.text)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 TRANSIENT_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
