@@ -1698,11 +1698,13 @@ function archivalToPlot(arch) {
 function renderArchivalNote(arch) {
   const el = $("#lc-archival");
   el.textContent = archivalNote(arch);
-  if (!arch || arch.off || arch.points || (!arch.not_searched && !archivalToPlot(arch))) return;
+  // an unsearched object comes with points: [] (truthy), so not_searched is checked first
+  const failed = Object.keys(arch?.errors || {}).length > 0;
+  if (!arch || arch.off || (!arch.not_searched && !failed && (arch.points || !archivalToPlot(arch)))) return;
   const b = document.createElement("button");
   b.className = "small";
   b.style.marginLeft = "6px";
-  b.textContent = arch.not_searched ? "Load archival" : "Load to plot";
+  b.textContent = arch.not_searched ? "Search archival now" : arch.points ? "Retry failed survey" : "Load to plot";
   b.title = "Search ZTF data releases and Pan-STARRS1 at the position (5–30 s the first time)";
   b.onclick = loadArchival;
   el.append(b);
