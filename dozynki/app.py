@@ -4,6 +4,7 @@ import io
 import json
 import re
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
@@ -20,7 +21,7 @@ from . import __version__, accounts, assemble, compare, coverage, db, details, e
 from . import nights as night_progress
 from . import daily, examples, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
-from .brokers import antares, lasair, pittgoogle, yse
+from .brokers import antares, fink, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
                      XMATCH_RADIUS_ARCSEC)
 from .filters import DATE_MODES, Filters
@@ -1031,6 +1032,87 @@ def example_alerts():
 @app.get("/api/thumbs/{alert_id}")
 def thumbs(alert_id: str):
     return antares.thumbnails(alert_id)
+
+
+LIGHT_CURVE_COLUMNS = ["survey", "kind", "band", "mjd", "diff_flux", "diff_flux_err", "mag", "mag_err", "lim_mag",
+                       "sci_mag", "sci_mag_err", "sci_mag_approx", "snr", "reliability", "ra", "dec", "pos_err_arcsec",
+                       "is_negative", "pixel_flags", "dipole_chi2", "trail_length", "alert_id"]
+
+
+def _light_curve_rows(object_id, request):
+    """The light curve the vetter plots (archival points aside), oldest first; fluxes in nJy."""
+    if not db.get_queue_item(object_id):
+        raise HTTPException(404, "not in queue")
+    off = switches.off(_who(request))
+    raw = switches.hide(assemble.with_profile(object_id, assemble.load(object_id, False, off), _who(request), False), off)
+    rows = [{k: ";".join(v) if isinstance(v := p.get(k), list) else v for k in LIGHT_CURVE_COLUMNS}
+            for p in assemble.evidence(object_id, raw)["points"]]
+    return sorted(rows, key=lambda r: r["mjd"] or 0)
+
+
+def _safe_name(s):
+    return re.sub(r"[^\w.-]+", "_", str(s))
+
+
+@app.get("/api/object/{object_id}/lightcurve.{ext}")
+def light_curve_download(object_id: str, request: Request, ext: Literal["csv", "txt"]):
+    """The object's light curve as a CSV or tab-separated text download."""
+    return _table_download(_light_curve_rows(object_id, request), LIGHT_CURVE_COLUMNS,
+                           f"{_safe_name(object_id)}_lightcurve", ext)
+
+
+def _dia_source_id(alert_id):
+    """The LSST diaSourceId in an ANTARES alert id ("lsst:<id>"); None for ZTF alerts."""
+    survey, _, sid = (alert_id or "").partition(":")
+    return sid if survey == "lsst" and sid.isdigit() else None
+
+
+def _stamps_zip(files):
+    """{name: bytes} as a zip, built in memory."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def _fetch_stamps(sids):
+    """{(diaSourceId, kind): FITS bytes or None} from Fink, a few at a time."""
+    jobs = [(sid, kind) for sid in sids for kind in fink.CUTOUT_KINDS]
+    with ThreadPoolExecutor(6) as pool:
+        return dict(zip(jobs, pool.map(lambda j: fink.cutout_fits(*j), jobs)))
+
+
+@app.get("/api/stamps/{alert_id}.zip")
+def stamps_download(alert_id: str):
+    """One LSST alert's science, template and difference stamps as FITS (pixel values in nJy, from Fink)."""
+    sid = _dia_source_id(alert_id)
+    if not sid:
+        raise HTTPException(400, "FITS stamps are only available for LSST alerts")
+    got = {f"{sid}_{kind}.fits": data for (_, kind), data in _fetch_stamps([sid]).items() if data}
+    if not got:
+        raise HTTPException(404, "Fink has no stamps for this alert")
+    return Response(_stamps_zip(got), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{sid}_stamps.zip"'})
+
+
+@app.get("/api/object/{object_id}/stamps.zip")
+def object_stamps_download(object_id: str, request: Request):
+    """Every LSST detection's stamps as FITS, named <mjd>_<band>_<diaSourceId>_<kind>.fits so they sort in time,
+    with the light curve beside them."""
+    rows = _light_curve_rows(object_id, request)
+    dets = [(r, sid) for r in rows if r["kind"] == "detection" and (sid := _dia_source_id(r["alert_id"]))]
+    if not dets:
+        raise HTTPException(404, "no LSST detections with stamps")
+    stamps = _fetch_stamps([sid for _, sid in dets])
+    files = {f"{r['mjd']:.5f}_{r['band']}_{sid}_{kind}.fits": stamps[(sid, kind)]
+             for r, sid in dets for kind in fink.CUTOUT_KINDS if stamps[(sid, kind)]}
+    missing = len(dets) * len(fink.CUTOUT_KINDS) - len(files)
+    files["lightcurve.csv"] = _table_download(rows, LIGHT_CURVE_COLUMNS, "lightcurve", "csv").body
+    if missing:
+        files["MISSING.txt"] = f"Fink had no FITS for {missing} of the {len(dets) * 3} stamps.\n".encode()
+    return Response(_stamps_zip(files), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{_safe_name(object_id)}_stamps.zip"'})
 
 
 @app.get("/api/stats")

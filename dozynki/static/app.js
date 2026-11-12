@@ -704,7 +704,18 @@ let loadToken = 0;
 const clearPanels = () => ["#cutouts", "#point-detail", "#xmatch", "#opinions", "#obj-links", "#obj-pos", "#field", "#field-legend", "#astro", "#astro-info", "#astro-flag"]
   .forEach((s) => ($(s).innerHTML = ""));
 
+// the light curve (CSV/TXT) and every LSST detection's FITS stamps, built by the server per request
+function setDownloads(oid) {
+  const base = `/api/object/${encodeURIComponent(oid)}`;
+  $("#lc-csv").href = `${base}/lightcurve.csv`;
+  $("#lc-txt").href = `${base}/lightcurve.txt`;
+  $("#lc-stamps").href = `${base}/stamps.zip`;
+  $("#lc-dl").hidden = false;
+}
+
 async function loadObject(oid, alias = "") {
+  $("#lc-dl").hidden = true;
+  $("#cutouts-fits").hidden = true;
   window.scrollTo({ top: 0 }); // each new target starts at the cutouts
   if (seen[seen.length - 1] !== oid) seen.push(oid);
   $("#prev").disabled = seen.length < 2;
@@ -771,6 +782,7 @@ function showObject(data, first) {
   }
   cur = data;
   const ev = cur.evidence;
+  setDownloads(cur.queue.object_id);
   renderPending(cur.pending);
   const last = cur.labels[cur.labels.length - 1];
   if (first && last) {
@@ -940,6 +952,9 @@ async function selectPoint(p) {
     p.sgscore1 !== undefined && p.sgscore1 !== null ? `PS1 sgscore ${fmt(p.sgscore1)} @ ${fmt(p.distpsnr1, 1)}″` : "",
   ].filter(Boolean);
   $("#point-detail").innerHTML = d.join(" · ");
+  const fitsLink = $("#cutouts-fits");
+  fitsLink.hidden = !p.alert_id?.startsWith("lsst:");
+  if (!fitsLink.hidden) fitsLink.href = `/api/stamps/${encodeURIComponent(p.alert_id)}.zip`;
   if (!p.alert_id) { $("#cutouts").innerHTML = `<span class="muted">No cutouts for forced photometry.</span>`; return; }
   let th = cur.evidence.thumbs[p.alert_id];
   if (!th) {

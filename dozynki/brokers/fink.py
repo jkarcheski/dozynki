@@ -54,3 +54,15 @@ def fetch(dia_object_id):
         return result
     result["lsst"] = {"alerts": alerts, "latest": alerts[-1]}
     return result
+
+
+CUTOUT_KINDS = ("science", "template", "difference")
+
+
+def cutout_fits(dia_source_id, kind):
+    """One LSST postage stamp as the FITS file Fink serves (float pixels in nJy, with its WCS), or None if Fink
+    has none. ANTARES only has PNGs, stretched per image, so pixel values can't be compared between them."""
+    r = _session.post(f"{FINK_LSST_API}/cutouts", timeout=HTTP_TIMEOUT, json={
+        "diaSourceId": str(dia_source_id), "kind": kind.capitalize(), "output-format": "FITS"})
+    r.raise_for_status()
+    return r.content if r.content.startswith(b"SIMPLE") else None  # an unknown id gets an empty 200

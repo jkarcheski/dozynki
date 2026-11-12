@@ -117,6 +117,7 @@
         <div class="triplet-row">
           <div class="triplet">
             <div id="cutouts" class="cutouts"></div>
+            <a id="cutouts-fits" class="cutouts-fits" download hidden title="This alert's three stamps as FITS, pixel values in nJy (from Fink)">FITS</a>
             <div id="point-detail" class="detail"></div>
           </div>
         </div>
@@ -172,6 +173,10 @@
         </div>
       </div>
       <div id="lc-archival" class="hint"></div>
+      <div class="lc-dl" id="lc-dl" hidden>
+        Download <a id="lc-csv" download>CSV</a> · <a id="lc-txt" download>TXT</a>
+        · <a id="lc-stamps" download title="Every LSST detection's science, template and difference stamps as FITS (pixels in nJy, from Fink), with the light curve. Takes a few seconds.">FITS stamps (.zip)</a>
+      </div>
     </div>
   </section>
 
