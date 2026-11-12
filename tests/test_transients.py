@@ -31,3 +31,18 @@ def test_transient_csvs_split_primary_from_could_also_be():
     mine = {"tr_primary", "tr_also", "tr_other_alt", "tr_relabeled", "tr_someone_else"}  # other tests share the db
     assert _ids(False) & mine == {"tr_primary"}
     assert _ids(True) & mine == {"tr_also"}
+
+
+def test_transient_txt_is_the_same_table_tab_separated():
+    _label("tr_txt", "transient")
+    db.add_label({"object_id": "tr_txt", "phase": "blind", "klass": "transient", "notes": "two\tparts\nand a line",
+                  "labeler": LABELER, "created_at": db.now()})
+    r = TestClient(app).get("/api/transients.txt")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    assert 'filename="transients.txt"' in r.headers["content-disposition"]
+    rows = list(csv.DictReader(io.StringIO(r.text), delimiter="\t"))
+    row = next(x for x in rows if x["object_id"] == "tr_txt")
+    assert row["notes"] == "two parts and a line"
+    csv_ids = {x["object_id"] for x in csv.DictReader(io.StringIO(TestClient(app).get("/api/transients.csv").text))}
+    assert {x["object_id"] for x in rows} == csv_ids
+    assert TestClient(app).get("/api/transients.xlsx").status_code == 422

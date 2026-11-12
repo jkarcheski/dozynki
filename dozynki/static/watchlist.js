@@ -1,5 +1,5 @@
 // Watchlist: your objects flagged "watch", filtered by when they were flagged and by detections, latest mag and Dec;
-// sortable by any column, with a CSV of the selected (or shown) rows.
+// sortable by any column, with a CSV or tab-separated TXT of the selected (or shown) rows.
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -86,6 +86,7 @@ function render() {
   $("#count").textContent = `· ${shown.length}${shown.length < objects.length ? ` of ${objects.length}` : ""} object${objects.length === 1 ? "" : "s"}`
     + (selected.size ? ` · ${selected.size} selected` : "");
   $("#csv").textContent = selected.size ? `Download CSV (${selected.size} selected)` : "Download CSV";
+  $("#txt").textContent = selected.size ? `Download TXT (${selected.size} selected)` : "Download TXT";
   if (!objects.length) {
     $("#list").innerHTML = `<tr><td class="muted">Nothing on your watchlist${since ? " flagged since " + since : ""}.</td></tr>`;
     return;
@@ -119,14 +120,18 @@ function csvCell(v) {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-function downloadCsv() {
+// TXT is tab-separated; tabs and line breaks inside a value become spaces so every row stays on one line
+const txtCell = (v) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
+
+function download(ext) {
   const rows = selected.size ? shown.concat(objects.filter((o) => !shown.includes(o))).filter((o) => selected.has(o.object_id)) : shown;
   if (!rows.length) return toast("No rows to download.");
-  const text = [CSV_COLUMNS.join(","), ...rows.map((o) => CSV_COLUMNS.map((k) => csvCell(o[k])).join(","))].join("\n") + "\n";
+  const [cell, sep, type] = ext === "txt" ? [txtCell, "\t", "text/plain"] : [csvCell, ",", "text/csv"];
+  const text = [CSV_COLUMNS.map(cell).join(sep), ...rows.map((o) => CSV_COLUMNS.map((k) => cell(o[k])).join(sep))].join("\n") + "\n";
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  a.href = URL.createObjectURL(new Blob([text], { type }));
   const since = $("#since").value;
-  a.download = `watchlist${since ? "_since_" + since : ""}${selected.size ? "_selected" : ""}.csv`;
+  a.download = `watchlist${since ? "_since_" + since : ""}${selected.size ? "_selected" : ""}.${ext}`;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -160,7 +165,8 @@ async function init() {
     render();
   };
   $("#list").onclick = onTableClick;
-  $("#csv").onclick = downloadCsv;
+  $("#csv").onclick = () => download("csv");
+  $("#txt").onclick = () => download("txt");
   $("#recheck").onclick = recheck;
   // the tab bar's search box: mark the object's row
   window.onFind = (hit) => {

@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote, urlparse
 
 import requests
@@ -831,33 +832,38 @@ def watchlist(request: Request, since: str = ""):
     return {"objects": _watchlist(request, since)}
 
 
-@app.get("/api/watchlist.csv")
-def watchlist_csv(request: Request, since: str = ""):
-    """The same list as a CSV download; built per request, nothing is written to disk."""
-    rows = _watchlist(request, since)
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, WATCHLIST_COLUMNS)
-    writer.writeheader()
-    writer.writerows(rows)
-    name = f"watchlist{'_since_' + since if since else ''}.csv"
-    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+def _table_download(rows, columns, stem, ext):
+    """rows as a download, built per request with nothing written to disk: CSV, or for .txt a tab-separated table
+    (tabs and line breaks inside a value become spaces, so every row stays on one line)."""
+    if ext == "txt":
+        cell = lambda v: re.sub(r"[\t\r\n]+", " ", "" if v is None else str(v))
+        text = "\n".join("\t".join(cell(v) for v in row) for row in [columns] + [[r.get(k) for k in columns] for r in rows]) + "\n"
+        media = "text/plain"
+    else:
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, columns)
+        writer.writeheader()
+        writer.writerows(rows)
+        text, media = buf.getvalue(), "text/csv"
+    return Response(text, media_type=media, headers={"Content-Disposition": f'attachment; filename="{stem}.{ext}"'})
+
+
+@app.get("/api/watchlist.{ext}")
+def watchlist_download(request: Request, ext: Literal["csv", "txt"], since: str = ""):
+    """The same list as a CSV or tab-separated text download."""
+    return _table_download(_watchlist(request, since), WATCHLIST_COLUMNS, f"watchlist{'_since_' + since if since else ''}", ext)
 
 
 TRANSIENT_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
                      "alt_classes", "subclass", "confidence", "flags", "notes", "phase", "labeled_at"]
 
 
-@app.get("/api/transients.csv")
-def transients_csv(request: Request, also: bool = False):
+@app.get("/api/transients.{ext}")
+def transients_download(request: Request, ext: Literal["csv", "txt"], also: bool = False):
     """Your transient candidates by your latest label on each object: transient as the primary label, or with
-    also=true, another primary label with transient as a "could also be". Built per request, like the watchlist's."""
+    also=true, another primary label with transient as a "could also be". CSV or tab-separated text, like the watchlist's."""
     rows = _with_last_detection(db.transients(_who(request), also))
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, TRANSIENT_COLUMNS)
-    writer.writeheader()
-    writer.writerows(rows)
-    name = "transients_also.csv" if also else "transients.csv"
-    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return _table_download(rows, TRANSIENT_COLUMNS, "transients_also" if also else "transients", ext)
 
 
 def _daily_labeler(request):
