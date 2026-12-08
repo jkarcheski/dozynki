@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from . import archival, crossmatch, db, switches
-from .brokers import alerce, antares, babamul_client, fink, lasair, yse
+from . import archival, config, crossmatch, db, switches
+from .brokers import alerce, antares, babamul_client, fink, lasair, seldon, yse
 
 # Per-point fields that are classifier / ML outputs rather than measurements.
 OPINION_POINT_FIELDS = {"reliability", "rb", "drb"}
@@ -90,6 +90,8 @@ def load(object_id, refresh=False, off=frozenset()):
         with ThreadPoolExecutor(max_workers=len(fetches)) as pool:
             for j in [pool.submit(fetch) for kind, fetch in fetches.items() if kind not in off]:
                 j.result()
+        if "seldon" not in off:  # after Babamul, whose forced photometry it is given
+            _seldon(object_id, ant, refresh)
     finally:
         with _inflight_lock:
             _inflight.pop(object_id, None)
@@ -220,6 +222,35 @@ def with_yse(object_id, raw, labeler, refresh=False):
     return raw | {"yse": _cached(object_id, yse.cache_kind(labeler), fetch, refresh)}
 
 
+SELDON_RETRY_SECONDS = 1800  # a failed SELDON run is tried again after this long
+
+
+def _seldon(object_id, ant, refresh=False):
+    """SELDON on the object's LSST light curve (brokers/seldon.py), cached: run again when the light curve it
+    would be given has changed (a new alert, or Babamul's forced photometry arriving), when it failed a while
+    ago, or on refresh."""
+    hit = db.cache_get(object_id, "seldon")
+    if not config.SELDON_ENABLED:
+        if hit is None or hit["data"].get("enabled"):
+            db.cache_put(object_id, "seldon", {"enabled": False})
+            hit = db.cache_get(object_id, "seldon")
+        return hit
+    forced = ((db.cache_get(object_id, "babamul") or {}).get("data") or {}).get("forced_phot")
+    same_input = hit and hit["data"].get("input") == seldon.signature(seldon.light_curve(ant["points"], forced))
+    if refresh or not same_input or _seldon_failed(hit):
+        lsst_id = None if antares.is_ztf_object(object_id) else object_id
+        db.cache_put(object_id, "seldon", seldon.fetch(lsst_id, ant["points"], forced))
+        hit = db.cache_get(object_id, "seldon")
+    return hit
+
+
+def _seldon_failed(hit):
+    if not hit["data"].get("errors", {}).get("model"):
+        return False
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(hit["fetched_at"])
+    return age.total_seconds() > SELDON_RETRY_SECONDS
+
+
 LASAIR_RETRY_SECONDS = 1800  # a failed or throttled Lasair fetch is tried again after this long
 
 
@@ -261,7 +292,7 @@ def load_antares(object_id):
 
 
 # what load() fetches after ANTARES, as the vetter names them while they're still coming
-SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "crossmatch"}
+SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "seldon": "SELDON", "xmatch": "crossmatch"}
 
 
 def quick(object_id, labeler):
@@ -274,7 +305,8 @@ def quick(object_id, labeler):
                   else {"data": {"enabled": False}, "fetched_at": None})
     raw["lasair"] = db.cache_get(object_id, "lasair") or (None if lasair.token_for(labeler)
                                                           else {"data": {"enabled": False}, "fetched_at": None})
-    pending = ([name for kind, name in SLOW.items() if raw[kind] is None and kind not in off]
+    pending = ([name for kind, name in SLOW.items()
+                if raw[kind] is None and kind not in off and (kind != "seldon" or config.SELDON_ENABLED)]
                + (["YSE PZ"] if raw["yse"] is None and "yse" not in off else [])
                + (["Lasair"] if raw["lasair"] is None and "lasair" not in off else [])
                + (["Legacy Survey"] if ((raw["xmatch"] or {}).get("data") or {}).get("ls_trimmed")
@@ -283,7 +315,8 @@ def quick(object_id, labeler):
 
 
 def _gather(object_id):
-    return {kind: db.cache_get(object_id, kind) for kind in ("antares", "alerce", "fink", "lasair", "babamul", "xmatch", "archival", "skybot", "positions")}
+    return {kind: db.cache_get(object_id, kind)
+            for kind in ("antares", "alerce", "fink", "lasair", "babamul", "seldon", "xmatch", "archival", "skybot", "positions")}
 
 
 def fill_missing_xmatch(object_id):
@@ -409,6 +442,8 @@ def refresh_brokers(object_id, labeler=None):
         _cached(object_id, "fink", lambda: _fink(object_id), refresh=True)
     if "babamul" not in off:
         _cached(object_id, "babamul", lambda: babamul_client.fetch(object_id), refresh=True)
+    if "seldon" not in off:
+        _seldon(object_id, ant)  # run again only if the light curve it is given changed
     if labeler:
         with_profile(object_id, _gather(object_id), labeler, refresh=True)
     return ant
@@ -468,6 +503,7 @@ def opinions(raw):
         | {"ztf_match": {k: v for k, v in (bab.get("ztf_match") or {}).items() if k != "forced_phot"} or None},
         "yse": _yse_opinion((raw.get("yse") or {}).get("data") or {}),
         "lasair": (raw.get("lasair") or {}).get("data"),
+        "seldon": (raw.get("seldon") or {}).get("data"),
     }
 
 

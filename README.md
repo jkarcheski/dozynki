@@ -50,9 +50,11 @@ cp .env.example .env    # add Babamul token (optional) and your labeler name
    curve) is fetched with the Lasair API token a labeler adds on their profile page. It's cached once per object
    and shown to everyone; an ordinary Lasair account gets 100 calls an hour, and a throttled fetch is retried
    after half an hour.
+   SELDON, if set up (see **SELDON** below), gives class probabilities from the LSST light curve and draws its
+   fitted curve over it (dashed; dotted for its 30-day forecast) in the difference flux and mag views.
 
    **Sources** (next to Blind mode) switches outside sources off for you: YSE PZ, the archival light
-   curves, each broker (ALeRCE, Fink, Lasair, Babamul) and each crossmatch catalog. A switched-off source is
+   curves, each broker (ALeRCE, Fink, Lasair, Babamul, SELDON) and each crossmatch catalog. A switched-off source is
    neither fetched for you nor shown to you, so a slow or unreachable one stops holding up your objects. Others
    still get it: a catalog you skip is filled in when someone who has it on opens the object, unless it has
    been labeled (its crossmatch then stays the evidence it was labeled with).
@@ -145,6 +147,38 @@ catalogs); hover a marker or chip for the reasoning. The crossmatch panel lists 
 the next label is stored with phase `followup`. Un-toggle the flag to finish with it.
 
 Label taxonomy, flags and hotkeys live in `dozynki/labels.py`.
+
+### SELDON
+
+[SELDON](https://github.com/skai-institute/seldon) (SkAI Institute, [arXiv:2603.04392](https://arxiv.org/abs/2603.04392))
+is a neural-ODE autoencoder for sparse multiband light curves. DOZYNKI runs it locally through LINCC's
+[hyrax_seldon](https://github.com/lincc-frameworks/hyrax_seldon), in an environment of its own so DOZYNKI's
+stays free of torch: `dozynki/seldon_worker.py` loads the model once and answers DOZYNKI over a pipe
+(`brokers/seldon.py`). When SELDON is served through SCIMMA, only that worker needs replacing.
+
+```bash
+~/miniconda3/bin/python3.13 -m venv .seldon-venv        # Python 3.12 or later
+.seldon-venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+.seldon-venv/bin/pip install "hyrax_seldon @ git+https://github.com/lincc-frameworks/hyrax_seldon"
+.seldon-venv/bin/pip install --force-reinstall --no-deps torchvision --index-url https://download.pytorch.org/whl/cpu
+```
+
+The last line puts back the CPU torchvision that hyrax's dependencies replace. Trained weights and their
+`hparams.yaml` are in [hyrax_lessons](https://github.com/lincc-frameworks/hyrax_lessons) (`seldon_model/`, via
+git lfs); copy them to `data/seldon_model/` and set `SELDON_PYTHON` and `SELDON_WEIGHTS` in `.env`.
+
+What it is given: ANTARES's LSST detections and Babamul's LSST forced photometry (nJy, put on SELDON's
+ELAsTiCC FLUXCAL scale as hyrax_seldon's own Babamul consumer does), sorted by MJD and band; never ZTF points.
+Mind that:
+
+- It needs at least 32 points (this run's `min_points`); without Babamul forced photometry most LSST
+  objects have fewer, and the panel says so.
+- It was trained on simulated supernova-like transients only. It has no AGN, star or bogus class, so it
+  always picks a supernova type; a high fit χ²/point is the sign that the object isn't one it knows.
+- Points at the same MJD (several bands in one visit) change its result with their order, so the order is
+  fixed here; another tool sending them in another order gets slightly different numbers.
+- The model starts in about 6 s the first time, then takes under a second per object. Its result is cached
+  and run again when the light curve it is given changes.
 
 ## Filter lab: filter out the noise
 
@@ -363,7 +397,8 @@ dozynki/
                     slack.py send it
   sky.py            sky map data
   similar.py        feature vectors, PCA map and nearest neighbors (similar-objects page)
-  brokers/          antares.py, alerce.py, babamul_client.py, fink.py, lasair.py (Sherlock), yse.py (YSE PZ)
+  brokers/          antares.py, alerce.py, babamul_client.py, fink.py, lasair.py (Sherlock), yse.py (YSE PZ),
+                    seldon.py (SELDON, run by seldon_worker.py in its own environment)
   db.py             SQLite (data/dozynki.sqlite): queue, cache, labels
   export.py         training-set export
   labels.py         taxonomy

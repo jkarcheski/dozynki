@@ -17,6 +17,12 @@ BLIND_DEFAULT = os.environ.get("DOZYNKI_BLIND", "1") not in ("0", "false", "Fals
 # Cached fetches for objects nobody labeled, listed or watched are dropped after this many days (0: never)
 CACHE_DAYS = float(os.environ.get("DOZYNKI_CACHE_DAYS", 4))
 BABAMUL_ENABLED =bool(os.environ.get("BABAMUL_API_TOKEN"))
+# SELDON (brokers/seldon.py) runs in its own Python environment: that environment's python, a trained run's
+# weights (.ckpt) and its hparams.yaml (default: beside the weights, or the run directory above checkpoints/)
+SELDON_PYTHON = os.environ.get("SELDON_PYTHON", "")
+SELDON_WEIGHTS = os.environ.get("SELDON_WEIGHTS", "")
+SELDON_CONFIG = os.environ.get("SELDON_CONFIG", "")
+SELDON_ENABLED = bool(SELDON_PYTHON and SELDON_WEIGHTS)
 # YSE PZ logins are each labeler's own, entered on the profile page (yse.py)
 YSE_PZ_URL = "https://ziggy.ucolick.org/yse"
 YSE_PZ_KEY = DATA_DIR / "yse.key"  # encrypts the stored YSE PZ passwords; made on first use

@@ -883,7 +883,7 @@ function renderLightcurve(ev) {
       hovertemplate: `%{x:.3f}<br>%{y:.3g}<extra>${survey} ${band} ${kind}</extra>`,
     });
   }
-  traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival));
+  traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces());
   renderArchivalNote(ev.archival);
   if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; return; }
   const css = getComputedStyle(document.documentElement);
@@ -1510,7 +1510,7 @@ function renderOpinions() {
   renderTnsBanner();
   if (!cur.revealed || !cur.opinions) {
     $("#op-state").textContent = "hidden";
-    el.innerHTML = `<div class="hidden-note">Hidden until you commit a blind label. <details class="info"><summary title="More info">i</summary><div class="info-body">How its nearest labeled objects were labeled, ALeRCE probabilities, Fink classifier scores, Lasair's Sherlock context, LSST reliability / ZTF drb, ANTARES tags and catalog matches, Babamul flags and associations, YSE PZ status and classification.</div></details></div>`;
+    el.innerHTML = `<div class="hidden-note">Hidden until you commit a blind label. <details class="info"><summary title="More info">i</summary><div class="info-body">How its nearest labeled objects were labeled, ALeRCE probabilities, Fink classifier scores, Lasair's Sherlock context, LSST reliability / ZTF drb, ANTARES tags and catalog matches, Babamul flags and associations, YSE PZ status and classification, SELDON's classes and fitted light curve.</div></details></div>`;
     return;
   }
   $("#op-state").textContent = "";
@@ -1532,6 +1532,7 @@ function renderOpinions() {
   html += `<h3>ANTARES</h3><div>${(an.tags || []).map((t) => `<span class="pill">${esc(t)}</span>`).join("") || `<span class="muted">no tags</span>`}</div>
     <div style="font-size:12px">catalogs: ${(an.catalogs || []).map(esc).join(", ") || "none"}</div>`;
   html += renderBabamul(op.babamul || {});
+  html += renderSeldon(op.seldon);
   html += renderYse(op.yse || {});
   el.innerHTML = html;
 }
@@ -1565,6 +1566,50 @@ function renderFink(f) {
     + `<td>${fmt(r.cats_score)}</td><td>${fmt(r.snn_sn_vs_others)}</td><td>${fmt(r.early_snia)}</td></tr>`).join("");
   return html + `<details style="font-size:12px"><summary>${f.lsst.alerts.length} alerts</summary><table>`
     + `<tr><th>MJD</th><th>CATS</th><th>p</th><th>SNN</th><th>early Ia</th></tr>${rows}</table></details>`;
+}
+
+// SELDON (brokers/seldon.py), run locally on the LSST light curve: class probabilities, peak per band, and how
+// well its curve goes through the points. Trained on simulated supernova-like transients only.
+function renderSeldon(s) {
+  if (!s || s.off) return "";
+  let html = `<h3>SELDON <span class="muted">local model</span></h3>`;
+  const note = (t) => html + `<div class="muted" style="font-size:12px">${t}</div>`;
+  if (s.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
+  const err = s.errors?.lsst || s.errors?.model;
+  if (err) return note(esc(err).slice(0, 300));
+  const r = s.result;
+  if (!r) return note("not run yet");
+  if (r.too_short) return note(`needs ${r.min_points} LSST points (detections + forced photometry); has ${r.n_points}`);
+  const top = Object.entries(r.classes).sort((a, b) => b[1] - a[1]);
+  html += probBars(Object.fromEntries(top));
+  if (r.other > 0.01) html += `<div class="muted" style="font-size:12px">outside its class list: ${fmt(r.other, 2)}</div>`;
+  const peaks = Object.entries(r.peaks).map(([b, p]) => `${esc(b)} ${p.mag == null ? "—" : fmt(p.mag, 2)} @ ${fmt(p.mjd, 1)}`
+    + (p.mjd > r.last_mjd ? " <span class=\"pill warn\">forecast</span>" : ""));
+  return html + `<div style="font-size:12px">peak (fitted, diff mag @ MJD): ${peaks.join(" · ")}</div>`
+    + `<div style="font-size:12px">fit χ²/point <b>${fmt(r.chi2_per_point, 2)}</b> <span class="muted">· ${r.n_points} points`
+    + ` (${r.n_detections} detections) · trained on simulated SNe only: no AGN, stars or bogus class</span></div>`;
+}
+
+// SELDON's fitted light curve, after the reveal (it is a model's opinion): dashed in each band, dotted past the
+// last point (its forecast). Difference flux, so in the flux and diff mag views only.
+function seldonTraces() {
+  const r = cur?.revealed && cur.opinions?.seldon?.result;
+  if (!r?.curves || lcMode === "sci") return [];
+  const traces = [];
+  for (const [band, c] of Object.entries(r.curves)) {
+    const color = BAND_COLORS[band] || "#888";
+    const y = c.flux.map((f) => lcMode === "flux" ? f : f > 0 ? 31.4 - 2.5 * Math.log10(f) : null);
+    const cut = c.mjd.findIndex((m) => m > r.last_mjd);
+    const split = cut < 0 ? c.mjd.length : cut;
+    for (const [lo, hi, dash, label] of [[0, split, "dash", "fit"], [Math.max(split - 1, 0), c.mjd.length, "dot", "forecast"]]) {
+      if (hi - lo < 2) continue;
+      traces.push({
+        x: c.mjd.slice(lo, hi), y: y.slice(lo, hi), mode: "lines", type: "scatter", hoverinfo: "skip",
+        name: `SELDON ${band} ${label}`, showlegend: false, line: { color, width: 1.5, dash }, opacity: 0.8,
+      });
+    }
+  }
+  return traces;
 }
 
 // Sherlock's contextual class from Lasair, shared by everyone; fetched with the labeler's own token
@@ -1748,6 +1793,7 @@ async function commit() {
       cur.revealed = true;
       renderPhase();
       renderOpinions();
+      if (cur.opinions?.seldon?.result?.curves) renderLightcurve(cur.evidence);  // its fitted curve
       $("#opinions-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else {
       next();

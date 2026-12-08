@@ -12,3 +12,4 @@ exports/
 *.sqlite-wal
 *.sqlite-shm
 *.key
+.seldon-venv/
