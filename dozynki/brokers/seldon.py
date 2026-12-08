@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 
 from .. import config
+from . import yse
 
 WORKER = Path(__file__).resolve().parent.parent / "seldon_worker.py"
 FILTER_DIR = Path(__file__).resolve().parent.parent / "seldon_filters"
@@ -118,22 +119,29 @@ def yse_band(p):
     return _band(survey, band)
 
 
-def yse_light_curve(photometry):
-    """YSE PZ's detections as SELDON points, flux from the magnitude as the vetter plots them (FLUXCAL's scale
-    differs between YSE PZ's sources); repeats of a point (YSE PZ lists some under two band names) once."""
+def yse_light_curve(photometry, lsst_detections=()):
+    """YSE PZ's own photometry as SELDON points (yse.with_fluxes): a source's forced fluxes, non-detections
+    included, where its FLUXCAL is on the AB zero point; else its detections, flux from the magnitude. LSST
+    detections ANTARES already has (filed under P48 in YSE PZ) are left out; repeats (YSE PZ lists some points
+    under two band names) are kept once."""
     seen, points = set(), []
-    for p in photometry or []:
+    for p in yse.with_fluxes(photometry or [], lsst_detections):
         band = yse_band(p)
-        if band is None or p.get("mjd") is None or p.get("mag") is None or p.get("mag_err") is None \
-                or p["mag_err"] > YSE_MAX_MAG_ERR:
+        if band is None or p.get("mjd") is None or p.get("lsst_copy"):
             continue
-        key = (round(p["mjd"], 3), band, p["mag"])
+        detected = p.get("mag") is not None and p.get("mag_err") is not None and 0 < p["mag_err"] <= YSE_MAX_MAG_ERR
+        if p.get("diff_flux") is not None:
+            flux, flux_err = p["diff_flux"], p["diff_flux_err"]
+        elif detected:
+            flux = 10 ** (-0.4 * (p["mag"] - 31.4))
+            flux_err = flux * p["mag_err"] / 1.0857
+        else:
+            continue  # a magnitude limit without a flux: nothing SELDON can be given
+        key = (round(p["mjd"], 3), band, round(flux, 3))
         if key in seen:
             continue
         seen.add(key)
-        flux = 10 ** (-0.4 * (p["mag"] - 31.4))
-        points.append({"mjd": p["mjd"], "band": band, "flux": flux, "flux_err": flux * p["mag_err"] / 1.0857,
-                       "detected": True})
+        points.append({"mjd": p["mjd"], "band": band, "flux": flux, "flux_err": flux_err, "detected": detected})
     return _sorted(points)
 
 
@@ -142,7 +150,8 @@ def light_curves(ant_points, babamul=None, yse_photometry=None):
     babamul = babamul or {}
     curves = {"lsst": light_curve(ant_points, babamul.get("forced_phot"), "lsst"),
               "ztf": light_curve(ant_points, (babamul.get("ztf_match") or {}).get("forced_phot"), "ztf"),
-              "yse": yse_light_curve(yse_photometry)}
+              "yse": yse_light_curve(yse_photometry, [p for p in ant_points or []
+                                                      if p.get("survey") == "lsst" and p.get("kind") == "detection"])}
     taken = _by_band(curves["lsst"] + curves["ztf"])
     curves["all"] = _sorted(curves["lsst"] + curves["ztf"] + [p for p in curves["yse"] if not _same_epoch(p, taken)])
     return curves

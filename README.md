@@ -176,7 +176,7 @@ magnitudes. It is run on four light curves, so their fits can be compared:
 | --- | --- |
 | LSST | ANTARES's LSST detections and Babamul's LSST forced photometry |
 | ZTF | ANTARES's ZTF detections and Babamul's ZTF forced photometry |
-| YSE PZ | your YSE PZ photometry (ZTF, ATLAS, Pan-STARRS, DECam, LSST...), its detections, flux from the magnitude |
+| YSE PZ | your YSE PZ photometry (ZTF, ATLAS, Pan-STARRS, DECam...): its forced FLUXCAL, non-detections included, for each source whose FLUXCAL matches its magnitudes at zero point 27.5; otherwise its detections, flux from the magnitude |
 | All together | the three, leaving out YSE PZ points that ANTARES or Babamul already gave |
 
 Fluxes are in nJy, put on SELDON's FLUXCAL scale as hyrax_seldon's own Babamul consumer does, and sorted by MJD
@@ -189,15 +189,21 @@ A point in a filter without a curve there is left out, and the panel lists it. T
 acknowledge it if you publish with them); `.venv/bin/python -m dozynki.brokers.seldon` fetches them again.
 Mind that:
 
-- It fits any number of points. It was trained on light curves of at least 32 (this run's `min_points`), so a
-  fit on fewer is less reliable; the table marks it "few".
+- It is given every point, however few or many. Training's `min_points` (32) and `max_length`/`max_points`
+  (256) only shaped the training windows; the encoder (a recurrent ODE over the points) has no length limit,
+  so neither is applied, and nothing is averaged or thinned.
 - Filters other than LSST's are outside its training: compare their fits with the LSST one, don't take them alone.
 - The shaded band is SELDON's 68% predictive interval, as it was trained to predict: 64 latents drawn from its
   posterior, each decoded with the error its uncertainty head (`uq_net`) predicts for each point, and the
   16th to 84th percentile of the result. The draws are seeded, so a light curve always gets the same band. In
   Diff mag a band that reaches zero flux runs off the faint edge, so the axis is set by the points and fit.
-- It encodes at most 256 points (this run's `max_length`); a longer light curve, most often "All together", is
-  given its latest 256.
+- Non-detections are fitted as what they are, measured fluxes near zero: Babamul's forced photometry and YSE PZ's
+  FLUXCAL. ZTF alert upper limits are a magnitude with no flux, so SELDON can't use them. They are drawn on the
+  light curve: in Diff mag as 5σ limits, in Diff flux as the measured flux (open diamonds for YSE PZ).
+- YSE PZ files LSST photometry under P48/ZTF-Cam. A YSE PZ point matching an ANTARES LSST detection (same night
+  to 0.001 d, same band letter, same magnitude to 0.01) is left out of the YSE PZ fit and the light curve.
+- Its redshift (the table's z, with its 68% range from the same draws) is inferred from the light curve alone;
+  it was trained against the simulations' true redshifts, so treat it as a photometric estimate.
 - It was trained on simulated supernova-like transients only. It has no AGN, star or bogus class, so it
   always picks a supernova type; a high fit χ²/point is the sign that the object isn't one it knows.
 - Points at the same MJD (several bands in one visit) change its result with their order, so the order is

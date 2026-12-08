@@ -265,9 +265,13 @@ def load_seldon(object_id, labeler, refresh=False):
 
 
 def _seldon_outdated(fit, points):
-    """A fit made on a light curve that has grown since, or before SELDON's fits had uncertainty bands."""
-    curves = (fit.get("result") or {}).get("curves") or {}
-    return fit.get("input") != seldon.signature(points) or any("lo" not in c for c in curves.values())
+    """A fit made on a light curve that has grown since, or by an older SELDON adapter: before fits had
+    uncertainty bands, a redshift, and every point of a light curve longer than 256 (older fits averaged them per night)."""
+    result = fit.get("result") or {}
+    curves = result.get("curves") or {}
+    return (fit.get("input") != seldon.signature(points)
+            or bool(curves) and ("n_given" not in result or "reduced" in result
+                                 or any("lo" not in c for c in curves.values())))
 
 
 def _seldon_failed(fit, hit):
@@ -517,7 +521,8 @@ def evidence(object_id, raw):
         "skybot": (raw.get("skybot") or {}).get("data"),
         "babamul_enabled": bool(bab.get("enabled")),
         # measurements of YSE PZ's nearest transient; its name, status and class are opinions
-        "yse_photometry": ((raw.get("yse") or {}).get("data") or {}).get("photometry") or [],
+        "yse_photometry": yse.with_fluxes(((raw.get("yse") or {}).get("data") or {}).get("photometry") or [],
+                                          [p for p in points if p.get("survey") == "lsst" and p.get("kind") == "detection"]),
         # whether HST, JWST, Chandra, Spitzer have imaged the position, as YSE PZ recorded it: facts, not opinions
         "yse_archives": yse.archives(((raw.get("yse") or {}).get("data") or {}).get("header")),
         "yse_url": ((raw.get("yse") or {}).get("data") or {}).get("url"),  # the labeler's YSE PZ page for it, if any

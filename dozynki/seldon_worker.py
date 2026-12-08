@@ -16,7 +16,8 @@ band's flux as the decoded spectrum averaged over it (int T S lambda / int T lam
 trained on (ZTF, ATLAS, Pan-STARRS1, DECam) is added from its transmission curve, a two-column file of
 wavelength in Angstrom and throughput (any normalization), as an extra row of both embeddings.
 
-The run's min_points (32) is not enforced: SELDON fits any number of points, less reliably the fewer it has.
+The run's min_points (32) and max_length/max_points (256) are training settings, not limits of the model (its
+encoder is a recurrent ODE over the points, of any length), so neither is applied: every point is encoded.
 
 SELDON's own preprocessing is used unchanged (hyrax_seldon._seldon.preprocess, as HyraxSeldon runs it), on
 points put into the terms of SELDON's ELAsTiCC training data as hyrax_seldon's Babamul LSST consumer does:
@@ -126,14 +127,15 @@ def decoded_to_fluxcal(settings):
 
 def predictive_draws(model, out, t, b):
     """BAND_SAMPLES decoded curves on the grid (t, b), each from a latent drawn from SELDON's posterior, with the
-    error its uq_net predicts for each point (decoder units; None for a model without one). Seeded, so a
-    light curve always gets the same band."""
+    error its uq_net predicts for each point (decoder units; zero for a model without one), and each draw's
+    redshift. Seeded, so a light curve always gets the same band."""
     import torch
     import torch.nn.functional as F
 
     torch.manual_seed(0)
     z_all = model.approximate_posterior.sample(out["z_mean"].expand(BAND_SAMPLES, -1),
                                                out["z_sigma"].expand(BAND_SAMPLES, -1))
+    redshifts = redshift_of(model, z_all)
     decoded_all, error_all = [], []
     for z in z_all.split(BAND_CHUNK):
         k = len(z)
@@ -148,7 +150,17 @@ def predictive_draws(model, out, t, b):
                 dim=-1)))
         decoded_all.append(decoded.reshape(k, -1).numpy())
         error_all.append(error.reshape(k, -1).numpy())
-    return np.concatenate(decoded_all), np.concatenate(error_all)
+    return np.concatenate(decoded_all), np.concatenate(error_all), redshifts
+
+
+def redshift_of(model, z):
+    """The redshift SELDON's decoder infers from latents z (trained against the simulations' true redshifts),
+    or None for a decoder without one."""
+    get_params = getattr(model.decoder, "get_params", None)
+    if get_params is None:
+        return None
+    redshift = get_params(z).get("redshift")
+    return None if redshift is None else redshift.reshape(len(z), -1).mean(-1).numpy()
 
 
 def run(settings, model, request):
@@ -158,17 +170,20 @@ def run(settings, model, request):
 
     dm = settings.data_module
     # the run's preprocessor settings, as the data module hands them to its LightCurvePreprocessor
-    max_length, t_offset = dm.kwargs.get("max_length", 400), dm.kwargs.get("t_offset", 0.0)
+    t_offset = dm.kwargs.get("t_offset", 0.0)
     known = dm.band_index_map
     skipped = {}
     for p in request["points"]:
         if p["band"] not in known:
             skipped[p["band"]] = skipped.get(p["band"], 0) + 1
-    points = [p for p in request["points"] if p["band"] in known and p["flux"] is not None and p["flux_err"]]
-    # SELDON encodes at most max_length points, taking a random window of longer light curves: send the latest.
-    points = sorted(points, key=lambda p: p["mjd"])[-max_length:]
-    if not points:
+    given = sorted((p for p in request["points"] if p["band"] in known and p["flux"] is not None and p["flux_err"]),
+                   key=lambda p: (p["mjd"], p["band"]))
+    if not given:
         return {"no_points": True, "skipped_bands": skipped}
+    points = given
+    # max_length and max_points only bound training's windows: SELDON's preprocessor would take a random window
+    # of max_length points and encode at most max_points of it, so both are set to this light curve's length
+    dm.kwargs["max_length"] = dm.max_points = max(len(points), 1)
 
     mjd = np.array([p["mjd"] for p in points], dtype=np.float64)
     frame = pd.DataFrame({
@@ -191,7 +206,7 @@ def run(settings, model, request):
         t0, t_max = mjd.min(), dm.flux_stats["t_max"]
         to_t = lambda m: (np.asarray(m) - t0) / t_max + t_offset
         grid = np.linspace(mjd.min(), mjd.max() + float(request.get("forecast_days", 30)), GRID_POINTS)
-        bands = sorted({p["band"] for p in points}, key=lambda b: (BANDS.index(b) if b in BANDS else len(BANDS), b))
+        bands = sorted({p["band"] for p in given}, key=lambda b: (BANDS.index(b) if b in BANDS else len(BANDS), b))
         band_idx = {b: known[b] for b in bands}
         t = torch.tensor(np.tile(to_t(grid), len(bands)), dtype=torch.float32).reshape(1, -1, 1)
         b = torch.tensor(np.repeat([band_idx[x] for x in bands], len(grid)), dtype=torch.long).reshape(1, -1, 1)
@@ -200,7 +215,8 @@ def run(settings, model, request):
         band_grid = np.linspace(grid[0], grid[-1], BAND_GRID_POINTS)
         tb = torch.tensor(np.tile(to_t(band_grid), len(bands)), dtype=torch.float32).reshape(1, -1, 1)
         bb = torch.tensor(np.repeat([band_idx[x] for x in bands], len(band_grid)), dtype=torch.long).reshape(1, -1, 1)
-        draws, draw_err = predictive_draws(model, out, tb, bb)
+        draws, draw_err, z_draws = predictive_draws(model, out, tb, bb)
+        z_fit = redshift_of(model, out["z_mean"])
 
     to_fluxcal = decoded_to_fluxcal(settings)
     dense_njy = (to_fluxcal(dense) / NJY_TO_FLUXCAL).reshape(len(bands), len(grid))
@@ -214,9 +230,9 @@ def run(settings, model, request):
     hi = np.array([np.interp(grid, band_grid, row) for row in hi.reshape(len(bands), len(band_grid))])
 
     # how well the curve goes through the points it was given, in their own errors
-    at_points = np.array([np.interp(p["mjd"], grid, dense_njy[bands.index(p["band"])]) for p in points])
-    flux = np.array([p["flux"] for p in points])
-    err = np.array([p["flux_err"] for p in points])
+    at_points = np.array([np.interp(p["mjd"], grid, dense_njy[bands.index(p["band"])]) for p in given])
+    flux = np.array([p["flux"] for p in given])
+    err = np.array([p["flux_err"] for p in given])
     chi2 = float(np.mean(((flux - at_points) / err) ** 2))
 
     curves, peaks = {}, {}
@@ -232,10 +248,15 @@ def run(settings, model, request):
     n_classes = len(settings.class_names)
     return {
         "n_points": len(points),
+        "n_given": len(given),
+        "n_nondetections": sum(not p["detected"] for p in given),
+        "redshift": None if z_fit is None else {
+            "z": round(float(z_fit[0]), 4),
+            **dict(zip(("lo", "hi"), (round(float(v), 4) for v in np.percentile(z_draws, BAND_PERCENTILES))))},
         "min_points": settings.min_points,  # what SELDON was trained with; fewer points fit less reliably
         "skipped_bands": skipped,
         "n_detections": int(batch["n_detections"][0]),
-        "last_mjd": float(mjd.max()),
+        "last_mjd": float(max(p["mjd"] for p in given)),
         "classes": dict(zip(settings.class_names, (round(p, 4) for p in probs[:n_classes]))),
         "other": round(sum(probs[n_classes:]), 4),  # the model's spare class slots, outside its class map
         "curves": curves,

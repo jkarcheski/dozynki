@@ -1651,14 +1651,16 @@ function seldonRow(s, key) {
   const f = s.fits[key], r = f?.result, label = seldonLabel(s, key);
   const shown = seldonShownFit(s)[0] === key;
   const cell = (t) => `<tr${shown ? ' class="on"' : ""}><th>${label}</th>${t}</tr>`;
-  if (!f) return cell(`<td colspan="4" class="muted">not fitted</td>`);
-  if (f.errors?.model) return cell(`<td colspan="4" class="muted">${esc(f.errors.model).slice(0, 160)}</td>`);
-  if (!r) return cell(`<td colspan="4" class="muted">${esc(f.errors?.points || "no photometry")}</td>`);
-  if (r.no_points) return cell(`<td colspan="4" class="muted">no points in a band it has a filter for</td>`);
+  if (!f) return cell(`<td colspan="5" class="muted">not fitted</td>`);
+  if (f.errors?.model) return cell(`<td colspan="5" class="muted">${esc(f.errors.model).slice(0, 160)}</td>`);
+  if (!r) return cell(`<td colspan="5" class="muted">${esc(f.errors?.points || "no photometry")}</td>`);
+  if (r.no_points) return cell(`<td colspan="5" class="muted">no points in a band it has a filter for</td>`);
   const [[c1, p1], [c2, p2] = ["", 0]] = Object.entries(r.classes).sort((a, b) => b[1] - a[1]);
-  const few = r.n_points < r.min_points ? ` <span class="pill warn" title="SELDON was trained on light curves of at least ${r.min_points} points">few</span>` : "";
-  return cell(`<td>${r.n_points}${few}</td><td><b>${esc(c1)}</b> ${fmt(p1, 2)}</td><td>${esc(c2)} ${fmt(p2, 2)}</td>`
-    + `<td>${fmt(r.chi2_per_point, 1)}</td><td><button class="small" data-seldon-show="${key}"${shown ? " disabled" : ""}>${shown ? "drawn" : "draw"}</button>${f.stale ? ' <span class="pill warn" title="its light curve has new points since this fit, or it was made before fits had uncertainty bands">stale</span>' : ""}</td>`);
+  const given = r.n_given ?? r.n_points, nd = r.n_nondetections ?? 0;
+  const pts = `${given}${nd ? ` <span class="muted" title="of them non-detections (forced photometry), which SELDON is given as measured fluxes">(${nd} non-det)</span>` : ""}`;
+  const z = r.redshift ? `${fmt(r.redshift.z, 2)}` : "—";
+  return cell(`<td>${pts}</td><td><b>${esc(c1)}</b> ${fmt(p1, 2)}</td><td>${esc(c2)} ${fmt(p2, 2)}</td>`
+    + `<td>${z}</td><td>${fmt(r.chi2_per_point, 1)}</td><td><button class="small" data-seldon-show="${key}"${shown ? " disabled" : ""}>${shown ? "drawn" : "draw"}</button>${f.stale ? ' <span class="pill warn" title="its light curve has new points since this fit, or it was made by an older version (no uncertainty band or redshift, or not every point)">stale</span>' : ""}</td>`);
 }
 
 function renderSeldon(s) {
@@ -1668,13 +1670,14 @@ function renderSeldon(s) {
   if (!CFG.seldon_enabled || s?.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
   if (!s?.fits) return note(`not fitted yet ${SELDON_FIT_BUTTON("Fit SELDON")}`);
   const stale = Object.values(s.fits).some((f) => f.stale || f.errors?.model);
-  html += `<table class="seldon-fits" style="font-size:12px"><tr><th></th><th>points</th><th>best</th><th>next</th><th title="fit chi-squared per point, in the points' own errors">χ²/pt</th><th></th></tr>`
+  html += `<table class="seldon-fits" style="font-size:12px"><tr><th></th><th>points</th><th>best</th><th>next</th><th title="the redshift SELDON infers (trained on simulated redshifts; photometric, so rough)">z</th><th title="fit chi-squared per point, in the points' own errors, over all the points given">χ²/pt</th><th></th></tr>`
     + SELDON_SOURCES.map((k) => seldonRow(s, k)).join("") + `</table>`;
   if (stale) html += `<div style="font-size:12px">${SELDON_FIT_BUTTON("Fit again")} <span class="muted">(only the stale or failed ones)</span></div>`;
   const [key, f] = seldonShownFit(s);
   if (f) {
     const r = f.result;
     html += `<div style="font-size:12px;margin-top:6px"><b>${seldonLabel(s, key)}</b>:</div>` + probBars(r.classes);
+    if (r.redshift) html += `<div style="font-size:12px">redshift <b>${fmt(r.redshift.z, 3)}</b> <span class="muted">(68%: ${fmt(r.redshift.lo, 3)}–${fmt(r.redshift.hi, 3)}; inferred from the light curve, trained on simulated redshifts)</span></div>`;
     if (r.other > 0.01) html += `<div class="muted" style="font-size:12px">outside its class list: ${fmt(r.other, 2)}</div>`;
     const peaks = Object.entries(r.peaks).map(([b, p]) => `${esc(b)} ${p.mag == null ? "—" : fmt(p.mag, 2)} @ ${fmt(p.mjd, 1)}`
       + (p.mjd > r.last_mjd ? ' <span class="pill warn">forecast</span>' : ""));
@@ -1700,7 +1703,7 @@ function renderSeldonNote() {
     ? `SELDON fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
       + `<span class="seg">${pick}</span>`
       + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${seldonBands ? " checked" : ""}> 68% band</label>`
-        : "")
+        : ` <span class="muted">made by an older version: no uncertainty band or redshift</span> ${SELDON_FIT_BUTTON("Fit again")}`)
     : `SELDON: no fit to draw.`;
 }
 
@@ -1839,24 +1842,33 @@ function yseTraces(photometry) {
   const seen = new Set(), groups = {};
   const sorted = [...photometry].sort((a, b) => (a.band === "Unknown") - (b.band === "Unknown"));
   for (const p of sorted) {
-    if (p.mjd === null || p.mag === null || p.mag_err === null || p.mag_err > YSE_MAX_MAG_ERR) continue;
-    const key = `${p.mjd.toFixed(3)}|${p.telescope}|${p.mag}`;
+    // an LSST detection ANTARES already has, filed in YSE PZ under P48 (yse.with_fluxes): drawn as LSST already
+    if (p.mjd === null || p.lsst_copy) continue;
+    const det = p.mag !== null && p.mag_err !== null && p.mag_err > 0 && p.mag_err <= YSE_MAX_MAG_ERR;
+    // a non-detection is drawn when its forced flux is usable: as a measurement in Diff flux, a 5σ limit in Diff mag
+    if (!det && !(p.diff_flux != null && p.diff_flux_err > 0)) continue;
+    const key = `${p.mjd.toFixed(3)}|${p.telescope}|${det ? p.mag : p.diff_flux}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    (groups[`${p.telescope}|${p.band}`] ||= []).push(p);
+    (groups[`${p.telescope}|${p.band}|${det ? "det" : "nondet"}`] ||= []).push(p);
   }
   return Object.entries(groups).map(([key, pts]) => {
-    const [telescope, band] = key.split("|");
+    const [telescope, band, kind] = key.split("|");
     const { color, label } = yseBand(band);
-    const flux = pts.map((p) => 10 ** (-0.4 * (p.mag - 31.4)));
-    const ys = lcMode === "flux" ? flux : pts.map((p) => p.mag);
-    const err = lcMode === "flux" ? pts.map((p, i) => flux[i] * p.mag_err / 1.0857) : pts.map((p) => p.mag_err);
+    const det = kind === "det";
+    const limit = !det && lcMode !== "flux";
+    const flux = pts.map((p) => p.diff_flux ?? 10 ** (-0.4 * (p.mag - 31.4)));
+    const fluxErr = pts.map((p, i) => p.diff_flux_err ?? flux[i] * p.mag_err / 1.0857);
+    const ys = lcMode === "flux" ? flux : det ? pts.map((p) => p.mag) : fluxErr.map((e) => 31.4 - 2.5 * Math.log10(LIMIT_SIGMA * e));
+    const err = lcMode === "flux" ? fluxErr : pts.map((p) => p.mag_err);
     return {
       x: pts.map((p) => p.mjd), y: ys, customdata: pts.map(() => ""),
-      error_y: { array: err, visible: true, thickness: 1, width: 0, color },
-      mode: "markers", type: "scatter", name: `YSE ${telescope} ${label}`,
-      marker: { color, size: 8, symbol: "diamond-open", line: { width: 1.5, color } },
-      hovertemplate: `%{x:.3f}<br>%{y:.3g}<extra>YSE PZ ${esc(telescope)} ${esc(label)}</extra>`,
+      error_y: limit ? undefined : { array: err, visible: true, thickness: 1, width: 0, color },
+      mode: "markers", type: "scatter", name: `YSE ${telescope} ${label}${det ? "" : limit ? " (lim)" : " (non-det)"}`,
+      marker: { color, size: limit ? 7 : 8, symbol: limit ? "triangle-down-open" : "diamond-open", line: { width: 1.5, color } },
+      opacity: det ? 1 : 0.6,
+      meta: limit ? "limit" : undefined,
+      hovertemplate: `%{x:.3f}<br>${limit ? "fainter than " : ""}%{y:.3g}<extra>YSE PZ ${esc(telescope)} ${esc(label)}${det ? "" : ` non-detection${limit ? ` (${LIMIT_SIGMA}σ)` : ""}`}</extra>`,
     };
   });
 }

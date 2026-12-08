@@ -4,6 +4,7 @@
 Run with: .venv/bin/python -m pytest tests
 """
 
+import json
 import sys
 import textwrap
 
@@ -243,3 +244,36 @@ def test_a_fit_made_before_fits_had_bands_is_redone(monkeypatch):
     calls = _fake_fit(monkeypatch)
     assemble.load_seldon(oid, "tester")
     assert len(calls) == 2  # LSST and all together had a curve without a band; ZTF and YSE PZ had none
+
+
+def _yse_flux(mjd, telescope, instrument, band, fluxcal, fluxcal_err, mag=None, mag_err=None):
+    return {"mjd": mjd, "telescope": telescope, "instrument": instrument, "band": band, "fluxcal": fluxcal,
+            "fluxcal_err": fluxcal_err, "mag": mag, "mag_err": mag_err}
+
+
+def test_yse_pz_forced_fluxes_are_used_where_its_fluxcal_checks_out_and_its_lsst_copies_are_not():
+    from dozynki.brokers import yse
+    photometry = [
+        _yse_flux(60900.0, "Blanco", "DECam", "g", 100.0, 10.0, mag=22.5, mag_err=0.1),  # FLUXCAL 100 is mag 22.5
+        _yse_flux(60890.0, "Blanco", "DECam", "g", -6.0, 11.0),  # a non-detection: a forced flux, no magnitude
+        _yse_flux(60901.0, "ATLAS", "HKO", "orange-ATLAS", 100.0, 10.0, mag=15.3, mag_err=0.1),  # FLUXCAL off its ZP
+        _yse_flux(60899.0, "ATLAS", "HKO", "orange-ATLAS", 5.0, 9.0),
+        _yse_flux(60010.0002, "P48", "ZTF-Cam", "r-ZTF", 35.7, 3.0, mag=23.618, mag_err=0.17),  # ANTARES's LSST r
+    ]
+    lsst = [{**_det(60010.0, "r", 1296.0), "mag": 23.6182}]
+    out = yse.with_fluxes(photometry, lsst)
+    assert out[0]["diff_flux"] == pytest.approx(100.0 * 10 ** (0.4 * 3.9)) and out[1]["diff_flux"] == pytest.approx(-6.0 * 10 ** (0.4 * 3.9))
+    assert "diff_flux" not in out[2] and "diff_flux" not in out[3]
+    assert out[4].get("lsst_copy") and not any(p.get("lsst_copy") for p in out[:4])
+    points = seldon.yse_light_curve(photometry, lsst)
+    assert [(p["mjd"], p["band"], p["detected"]) for p in points] == [
+        (60890.0, "decam_g", False), (60900.0, "decam_g", True), (60901.0, "atlas_o", True)]
+
+
+def test_a_fit_made_from_nightly_means_is_redone_with_every_point():
+    from dozynki import assemble
+    points = [_det(60000.0 + k, "r", 100.0) for k in range(3)]
+    curve = {"mjd": [60000.0], "flux": [1.0], "lo": [0.5], "hi": [1.5]}
+    fit = lambda **extra: {"input": seldon.signature(points), "result": {"n_given": 3, "curves": {"r": curve}, **extra}}
+    assert not assemble._seldon_outdated(fit(), points)
+    assert assemble._seldon_outdated(fit(reduced="nightly means"), points)

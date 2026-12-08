@@ -113,6 +113,43 @@ def _number(s):
     return x if math.isfinite(x) else None
 
 
+FLUXCAL_ZP = 27.5  # YSE PZ's FLUXCAL, as SNANA's: flux at AB zero point 27.5
+NJY_PER_FLUXCAL = 10 ** (0.4 * (31.4 - FLUXCAL_ZP))
+SAME_EPOCH_DAYS = 0.001  # YSE PZ gives MJD to 3 decimals
+
+
+def with_fluxes(points, lsst_detections=()):
+    """YSE PZ's photometry with what DOZYNKI can use of it added to each point:
+
+    diff_flux, diff_flux_err (nJy), from FLUXCAL, for a telescope and instrument whose FLUXCAL is on the AB zero
+    point 27.5 (its detections' FLUXCAL gives their magnitudes; ATLAS's in YSE PZ does not), non-detections
+    included: their forced flux is a measurement, where a magnitude alone would be only a limit.
+
+    lsst_copy, True for a point that is an LSST detection ANTARES already has (same band and epoch, same
+    magnitude): YSE PZ files some LSST photometry under P48 / ZTF-Cam, which isn't ZTF's."""
+    offsets = {}
+    for p in points:
+        if p.get("mag") is not None and (p.get("fluxcal") or 0) > 0 and (p.get("mag_err") or 9) < 0.3:
+            offsets.setdefault((p.get("telescope"), p.get("instrument")), []).append(
+                FLUXCAL_ZP - 2.5 * math.log10(p["fluxcal"]) - p["mag"])
+    on_zp = {k for k, v in offsets.items() if max(abs(x) for x in v) < 0.02}
+    lsst = {}
+    for d in lsst_detections:
+        lsst.setdefault(d["band"], []).append(d)
+    out = []
+    for p in points:
+        q = dict(p)
+        if (p.get("telescope"), p.get("instrument")) in on_zp and p.get("fluxcal") is not None and (p.get("fluxcal_err") or 0) > 0:
+            q["diff_flux"], q["diff_flux_err"] = p["fluxcal"] * NJY_PER_FLUXCAL, p["fluxcal_err"] * NJY_PER_FLUXCAL
+        letter = (p.get("band") or "").split("-")[0]
+        if p.get("mjd") is not None and p.get("mag") is not None and any(
+                abs(p["mjd"] - d["mjd"]) < SAME_EPOCH_DAYS and d.get("mag") is not None and abs(p["mag"] - d["mag"]) < 0.01
+                for d in lsst.get(letter, ())):
+            q["lsst_copy"] = True
+        out.append(q)
+    return out
+
+
 def parse_photometry(text):
     """(header {field: value}, points) from a download_photometry file."""
     header, points = {}, []
