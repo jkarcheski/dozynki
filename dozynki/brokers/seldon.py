@@ -9,8 +9,14 @@ It runs locally through LINCC's hyrax_seldon in an environment of its own (confi
 long-lived worker process (seldon_worker.py) that loads the model once. When SELDON is served through SCIMMA,
 only _Worker needs replacing: fetch() and what it returns stay the same.
 
-Input is what the vetter shows: ANTARES's LSST detections plus Babamul's LSST forced photometry (difference
-fluxes in nJy). ZTF points are left out: SELDON was trained on LSST passbands.
+SELDON fits difference fluxes (it was trained on ELAsTiCC's difference-image FLUXCAL), never total (sci) mags.
+It is run on each source's light curve on its own and on all of them together, so the fits can be compared:
+  lsst  ANTARES's LSST detections plus Babamul's LSST forced photometry
+  ztf   ANTARES's ZTF detections plus Babamul's ZTF forced photometry
+  yse   the labeler's YSE PZ photometry (ZTF, ATLAS, Pan-STARRS, DECam, LSST...), from its magnitudes
+  all   the three together, YSE PZ points already given by ANTARES or Babamul left out
+SELDON knows the LSST bands; other filters are added from their transmission curves (FILTERS, in FILTER_DIR;
+see seldon_worker.py). A point in a filter it has no curve for is left out, and the fit says so.
 """
 
 import json
@@ -23,6 +29,16 @@ from pathlib import Path
 from .. import config
 
 WORKER = Path(__file__).resolve().parent.parent / "seldon_worker.py"
+FILTER_DIR = Path(__file__).resolve().parent.parent / "seldon_filters"
+#: SELDON band name: its transmission curve in the SVO Filter Profile Service (fetch_filters)
+FILTERS = {
+    "ztf_g": "Palomar/ZTF.g", "ztf_r": "Palomar/ZTF.r", "ztf_i": "Palomar/ZTF.i",
+    "atlas_c": "Misc/Atlas.cyan", "atlas_o": "Misc/Atlas.orange",
+    **{f"ps1_{b}": f"PAN-STARRS/PS1.{b}" for b in "grizyw"},
+    **{f"decam_{b.lower()}": f"CTIO/DECam.{b}" for b in "ugrizY"},
+}
+SOURCES = {"lsst": "LSST", "ztf": "ZTF", "yse": "YSE PZ", "all": "All together"}
+YSE_MAX_MAG_ERR = 1  # as the vetter: larger errors are YSE PZ's non-detections
 START_TIMEOUT = 300  # first start: importing torch and building the model
 RUN_TIMEOUT = 60
 RETRY_START_SECONDS = 600  # after the worker failed to start, try again only after this long
@@ -43,21 +59,93 @@ def hparams_path(weights=None, explicit=None):
     return None
 
 
-def light_curve(ant_points, forced_phot):
-    """The points SELDON is given: LSST detections (detected) and LSST forced photometry not at a detection's
-    epoch, each {mjd, band, flux, flux_err, detected} in nJy, oldest first."""
-    dets = [{"mjd": p["mjd"], "band": p["band"], "flux": p["diff_flux"], "flux_err": p["diff_flux_err"], "detected": True}
+def _band(survey, band):
+    """SELDON's name for a survey's band: LSST's own letters, else <survey>_<band>."""
+    return band if survey == "lsst" else f"{survey}_{band}"
+
+
+def _same_epoch(p, taken):
+    return any(abs(p["mjd"] - m) < SAME_EPOCH_DAYS for m in taken.get(p["band"], ()))
+
+
+def _by_band(points):
+    out = {}
+    for p in points:
+        out.setdefault(p["band"], []).append(p["mjd"])
+    return out
+
+
+def _sorted(points):
+    return sorted(points, key=lambda p: (p["mjd"], p["band"]))
+
+
+def light_curve(ant_points, forced_phot, survey="lsst"):
+    """The points SELDON is given for one survey: its detections (detected) and its forced photometry not at a
+    detection's epoch, each {mjd, band, flux, flux_err, detected} in nJy, oldest first."""
+    dets = [{"mjd": p["mjd"], "band": _band(survey, p["band"]), "flux": p["diff_flux"], "flux_err": p["diff_flux_err"],
+             "detected": True}
             for p in ant_points or []
-            if p.get("survey") == "lsst" and p.get("kind") == "detection"
+            if p.get("survey") == survey and p.get("kind") == "detection"
             and p.get("diff_flux") is not None and p.get("diff_flux_err")]
-    by_band = {}
-    for d in dets:
-        by_band.setdefault(d["band"], []).append(d["mjd"])
-    forced = [{"mjd": p["mjd"], "band": p["band"], "flux": p["diff_flux"], "flux_err": p["diff_flux_err"], "detected": False}
-              for p in forced_phot or []
-              if p.get("survey") == "lsst" and p.get("diff_flux") is not None and p.get("diff_flux_err")
-              and not any(abs(p["mjd"] - m) < SAME_EPOCH_DAYS for m in by_band.get(p["band"], ()))]
-    return sorted(dets + forced, key=lambda p: (p["mjd"], p["band"]))
+    taken = _by_band(dets)
+    forced = [q for q in ({"mjd": p["mjd"], "band": _band(survey, p["band"]), "flux": p["diff_flux"],
+                           "flux_err": p["diff_flux_err"], "detected": False}
+                          for p in forced_phot or []
+                          if p.get("survey") == survey and p.get("diff_flux") is not None and p.get("diff_flux_err"))
+              if not _same_epoch(q, taken)]
+    return _sorted(dets + forced)
+
+
+def yse_band(p):
+    """SELDON's name for a YSE PZ point's filter, from its telescope, instrument and band; None if unknown."""
+    telescope, instrument = (p.get("telescope") or "").lower(), (p.get("instrument") or "").lower()
+    band = (p.get("band") or "").split("-")[0].lower()
+    band = {"orange": "o", "cyan": "c"}.get(band, band)
+    if not band or band == "unknown":
+        return None
+    if "ztf" in instrument or telescope == "p48":
+        survey = "ztf"
+    elif "atlas" in telescope or "atlas" in instrument:
+        survey = "atlas"
+    elif "pan-starrs" in telescope or "gpc" in instrument:
+        survey = "ps1"
+    elif "decam" in instrument:
+        survey = "decam"
+    elif "lsst" in instrument or "rubin" in telescope:
+        survey = "lsst"
+    else:
+        return None
+    return _band(survey, band)
+
+
+def yse_light_curve(photometry):
+    """YSE PZ's detections as SELDON points, flux from the magnitude as the vetter plots them (FLUXCAL's scale
+    differs between YSE PZ's sources); repeats of a point (YSE PZ lists some under two band names) once."""
+    seen, points = set(), []
+    for p in photometry or []:
+        band = yse_band(p)
+        if band is None or p.get("mjd") is None or p.get("mag") is None or p.get("mag_err") is None \
+                or p["mag_err"] > YSE_MAX_MAG_ERR:
+            continue
+        key = (round(p["mjd"], 3), band, p["mag"])
+        if key in seen:
+            continue
+        seen.add(key)
+        flux = 10 ** (-0.4 * (p["mag"] - 31.4))
+        points.append({"mjd": p["mjd"], "band": band, "flux": flux, "flux_err": flux * p["mag_err"] / 1.0857,
+                       "detected": True})
+    return _sorted(points)
+
+
+def light_curves(ant_points, babamul=None, yse_photometry=None):
+    """{source: points} for each of SOURCES."""
+    babamul = babamul or {}
+    curves = {"lsst": light_curve(ant_points, babamul.get("forced_phot"), "lsst"),
+              "ztf": light_curve(ant_points, (babamul.get("ztf_match") or {}).get("forced_phot"), "ztf"),
+              "yse": yse_light_curve(yse_photometry)}
+    taken = _by_band(curves["lsst"] + curves["ztf"])
+    curves["all"] = _sorted(curves["lsst"] + curves["ztf"] + [p for p in curves["yse"] if not _same_epoch(p, taken)])
+    return curves
 
 
 def signature(points):
@@ -99,7 +187,8 @@ class _Worker:
         if hparams is None:
             raise RuntimeError(f"no hparams.yaml found for {config.SELDON_WEIGHTS}; set SELDON_CONFIG")
         try:
-            self.proc = subprocess.Popen([config.SELDON_PYTHON, str(WORKER), config.SELDON_WEIGHTS, str(hparams)],
+            self.proc = subprocess.Popen([config.SELDON_PYTHON, str(WORKER), config.SELDON_WEIGHTS, str(hparams),
+                                          str(FILTER_DIR)],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                          text=True, bufsize=1)
             ready = self._readline(START_TIMEOUT)
@@ -130,23 +219,37 @@ class _Worker:
 _worker = _Worker()
 
 
-def fetch(dia_object_id, ant_points, forced_phot):
-    """{"enabled", "input": signature, "result": SELDON's output | None, "errors": {}} for an LSST object;
-    dia_object_id is None for objects sampled from ZTF. result has too_short (fewer points than the model's
-    min_points), else classes (probabilities by class), curves ({band: {mjd, flux}}, nJy, running
-    FORECAST_DAYS past the last point), peaks ({band: {mjd, flux, mag}}) and chi2_per_point."""
-    if not config.SELDON_ENABLED:
-        return {"enabled": False}
-    points = light_curve(ant_points, forced_phot)
-    result = {"enabled": True, "input": signature(points), "result": None, "errors": {}}
-    if not dia_object_id:
-        result["errors"]["lsst"] = "LSST objects only"
-        return result
+def fit(points):
+    """{"input": signature, "result": SELDON's output | None, "errors": {}} for one light curve. result has
+    no_points (none in a band SELDON knows), else classes (probabilities by class), curves ({band: {mjd, flux}},
+    nJy, running FORECAST_DAYS past the last point), peaks ({band: {mjd, flux, mag}}), chi2_per_point,
+    n_points and skipped_bands ({band: points left out})."""
+    out = {"input": signature(points), "result": None, "errors": {}}
     if not points:
-        result["errors"]["lsst"] = "no LSST photometry"
-        return result
+        out["errors"]["points"] = "no photometry"
+        return out
     try:
-        result["result"] = _worker.run({"points": points, "forecast_days": FORECAST_DAYS})
+        out["result"] = _worker.run({"points": points, "forecast_days": FORECAST_DAYS})
     except Exception as e:
-        result["errors"]["model"] = str(e)
-    return result
+        out["errors"]["model"] = str(e)
+    return out
+
+
+def fetch_filters(folder=FILTER_DIR):
+    """Download FILTERS' transmission curves (Angstrom, throughput) from the SVO Filter Profile Service."""
+    import requests
+    folder.mkdir(exist_ok=True)
+    for band, svo_id in FILTERS.items():
+        r = requests.get("https://svo2.cab.inta-csic.es/theory/fps/getdata.php", params={"format": "ascii", "id": svo_id},
+                         timeout=60)
+        r.raise_for_status()
+        rows = [line for line in r.text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        if len(rows) < 10:
+            raise RuntimeError(f"SVO returned no curve for {svo_id}")
+        (folder / f"{band}.dat").write_text(f"# {svo_id} from the SVO Filter Profile Service: Angstrom, throughput\n"
+                                            + "\n".join(rows) + "\n")
+        print(band, svo_id, len(rows), "rows")
+
+
+if __name__ == "__main__":
+    fetch_filters()

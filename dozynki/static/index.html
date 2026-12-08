@@ -160,9 +160,9 @@
       <div class="card-head lc-head">
         <h2>Light curve <details class="info"><summary title="More info">i</summary><div class="info-body">Click a point to see its cutouts. Open symbols are forced photometry. Down triangles are non-detections, drawn at the limiting magnitude: ZTF non-detections in every view but sci mag, and in the diff mag view, forced photometry below S/N 3 at its 5σ limit.</div></details></h2>
         <div class="seg" id="lc-mode">
-          <button data-mode="sci" class="on" title="f">LSST sci mag</button>
+          <button data-mode="mag" class="on" title="f">Diff mag</button>
           <button data-mode="flux">Diff flux</button>
-          <button data-mode="mag">Diff mag</button>
+          <button data-mode="sci">LSST sci mag</button>
         </div>
       </div>
       <div class="lc-row">
@@ -173,6 +173,7 @@
         </div>
       </div>
       <div id="lc-archival" class="hint"></div>
+      <div id="lc-seldon" class="hint"></div>
       <div class="lc-dl" id="lc-dl" hidden>
         Download <a id="lc-csv" download>CSV</a> · <a id="lc-txt" download>TXT</a>
         · <a id="lc-stamps" download title="Every LSST detection's science, template and difference stamps as FITS (pixels in nJy, from Fink), with the light curve. Takes a few seconds.">FITS stamps (.zip)</a>

@@ -4,11 +4,19 @@ This script runs under SELDON's own Python environment (SELDON_PYTHON, e.g. .sel
 hyrax_seldon installed), not DOZYNKI's: it imports nothing from DOZYNKI, and DOZYNKI never imports torch.
 It loads the model once, then answers one JSON request per line on stdin with one JSON line on stdout.
 
-    python seldon_worker.py <weights.ckpt> <hparams.yaml>
+    python seldon_worker.py <weights.ckpt> <hparams.yaml> [<filter folder>]
 
 Request:  {"points": [{"mjd", "band", "flux", "flux_err", "detected"}, ...], "forecast_days": 30}
-          flux and flux_err are LSST difference fluxes in nJy; band is one of u g r i z y.
+          flux and flux_err are AB difference fluxes in nJy; band is one of the model's bands (LSST u g r i z y)
+          or a filter added from the filter folder (its file name, e.g. ztf_g for ztf_g.dat).
 Response: {"ok": true, "result": {...}} or {"ok": false, "error": "..."}
+
+SELDON describes each band by its transmission curve: the encoder embeds the curve, and the decoder gives a
+band's flux as the decoded spectrum averaged over it (int T S lambda / int T lambda). So a filter it wasn't
+trained on (ZTF, ATLAS, Pan-STARRS1, DECam) is added from its transmission curve, a two-column file of
+wavelength in Angstrom and throughput (any normalization), as an extra row of both embeddings.
+
+The run's min_points (32) is not enforced: SELDON fits any number of points, less reliably the fewer it has.
 
 SELDON's own preprocessing is used unchanged (hyrax_seldon._seldon.preprocess, as HyraxSeldon runs it), on
 points put into the terms of SELDON's ELAsTiCC training data as hyrax_seldon's Babamul LSST consumer does:
@@ -27,9 +35,53 @@ NJY_TO_FLUXCAL = 10 ** (-0.4 * (31.4 - 27.5))
 DETECTION_PHOTFLAG = 4096
 BANDS = ("u", "g", "r", "i", "z", "y")
 GRID_POINTS = 200  # per band, for the drawn curve
+BAND_SAMPLES = 64  # draws for the uncertainty band
+BAND_CHUNK = 4  # draws decoded at once: each holds the decoder's whole spectrum grid (2048 wavelengths a point)
+BAND_GRID_POINTS = 50  # per band: the band is drawn on this coarser grid, then interpolated to the curve's
+BAND_PERCENTILES = (16, 84)  # the band drawn: the central 68% of those draws
 
 
-def load(weights, hparams):
+def add_filters(settings, model, folder):
+    """Add each filter in folder (<band>.dat) the model doesn't know to its band map and band embeddings."""
+    import torch
+    from pathlib import Path
+    from TAE.models.embeddings import BandPassEmbedding
+
+    band_map = settings.data_module.band_index_map
+    new = []
+    for f in sorted(Path(folder).glob("*.dat")) if folder else []:
+        if f.stem in band_map:
+            continue
+        wave, trans = np.loadtxt(f, unpack=True, usecols=(0, 1))
+        order = np.argsort(wave)
+        new.append((f.stem, wave[order] / 1e4, trans[order]))  # Angstrom to microns, the bandpasses' unit
+    if not new:
+        return []
+    embeddings = [m for m in model.modules() if isinstance(m, BandPassEmbedding)]
+    first = embeddings[0].emb.num_embeddings
+    for m in embeddings:
+        assert m.emb.num_embeddings == first and m.bandpass.unit == "microns"
+        grid = m.lambda_grid.reshape(-1).numpy() / m.lambda_scale
+        rows = []
+        for _, wave, trans in new:  # as BandPassEmbedding._register_embedding builds a row
+            row = np.interp(grid, wave, trans, left=0.0, right=0.0).astype(np.float32)
+            if m.max_norm and row.max() > 0:
+                row = row / row.max()
+            row = torch.from_numpy(row)
+            rows.append(torch.log(row).clamp_min(-44.0) if m.logscale else row)
+        weight = torch.cat([m.emb.weight.detach(), torch.stack(rows)])
+        m.emb = torch.nn.Embedding.from_pretrained(weight, freeze=True)
+        m.num_bands = weight.shape[0]
+    dm = settings.data_module
+    for i, (band, _, _) in enumerate(new):
+        band_map[band] = first + i
+        if dm.band_weights is not None:
+            dm.band_weights[first + i] = 1.0  # the training loss's per-band weight; unused when fitting
+    band_map.num_bands = first + len(new)
+    return [band for band, _, _ in new]
+
+
+def load(weights, hparams, filters=None):
     import torch
     from hyrax_seldon import _seldon
     from hyrax_seldon.settings import SeldonSettings
@@ -40,6 +92,7 @@ def load(weights, hparams):
     state = torch.load(weights, map_location="cpu", weights_only=True)["state_dict"]
     model.load_state_dict({k.removeprefix("model."): v for k, v in state.items() if k.startswith("model.")})
     model.eval()
+    add_filters(settings, model, filters)
     return settings, model
 
 
@@ -57,12 +110,45 @@ def decoded_to_fluxcal(settings):
     pipeline = TransformPipeline(semilog, MaxTransform(max_value=scale))
     decodes_semilog = not settings.run_config.get("exp_params", {}).get("config", {}).get("inverse_scale_reconstruction", True)
 
-    def convert(decoded):
+    def convert(decoded, error=None):
+        """FLUXCAL, or (FLUXCAL, its error) for decoded's error as the uq_net predicts it, propagated as in the
+        loss (the rescaling, then each transform's derivative)."""
         decoded = np.asarray(decoded, dtype=np.float64)
         normalized = (decoded + 0.5) / scale - 0.5 if decodes_semilog else decoded
-        return np.asarray(pipeline.inverse_transform(normalized))
+        if error is None:
+            return np.asarray(pipeline.inverse_transform(normalized))
+        error = np.asarray(error, dtype=np.float64)
+        flux, flux_err = pipeline.inverse_transform(normalized, error / scale if decodes_semilog else error)
+        return np.asarray(flux), np.asarray(flux_err)
 
     return convert
+
+
+def predictive_draws(model, out, t, b):
+    """BAND_SAMPLES decoded curves on the grid (t, b), each from a latent drawn from SELDON's posterior, with the
+    error its uq_net predicts for each point (decoder units; None for a model without one). Seeded, so a
+    light curve always gets the same band."""
+    import torch
+    import torch.nn.functional as F
+
+    torch.manual_seed(0)
+    z_all = model.approximate_posterior.sample(out["z_mean"].expand(BAND_SAMPLES, -1),
+                                               out["z_sigma"].expand(BAND_SAMPLES, -1))
+    decoded_all, error_all = [], []
+    for z in z_all.split(BAND_CHUNK):
+        k = len(z)
+        tk, bk = t.expand(k, -1, -1), b.expand(k, -1, -1)
+        decoded = model.decode(z, tk, bk)
+        decoded = decoded[0] if isinstance(decoded, tuple) else decoded
+        if getattr(model, "uq_net", None) is None:
+            error = torch.zeros_like(decoded)
+        else:
+            error = F.softplus(model.uq_net(torch.cat(
+                [decoded, model.decoder.band_emb(bk[:, :, 0]), z[:, None, :].expand(-1, decoded.shape[1], -1), tk],
+                dim=-1)))
+        decoded_all.append(decoded.reshape(k, -1).numpy())
+        error_all.append(error.reshape(k, -1).numpy())
+    return np.concatenate(decoded_all), np.concatenate(error_all)
 
 
 def run(settings, model, request):
@@ -73,11 +159,16 @@ def run(settings, model, request):
     dm = settings.data_module
     # the run's preprocessor settings, as the data module hands them to its LightCurvePreprocessor
     max_length, t_offset = dm.kwargs.get("max_length", 400), dm.kwargs.get("t_offset", 0.0)
-    points = [p for p in request["points"] if p["band"] in BANDS and p["flux"] is not None and p["flux_err"]]
+    known = dm.band_index_map
+    skipped = {}
+    for p in request["points"]:
+        if p["band"] not in known:
+            skipped[p["band"]] = skipped.get(p["band"], 0) + 1
+    points = [p for p in request["points"] if p["band"] in known and p["flux"] is not None and p["flux_err"]]
     # SELDON encodes at most max_length points, taking a random window of longer light curves: send the latest.
     points = sorted(points, key=lambda p: p["mjd"])[-max_length:]
-    if len(points) < settings.min_points:
-        return {"too_short": True, "n_points": len(points), "min_points": settings.min_points}
+    if not points:
+        return {"no_points": True, "skipped_bands": skipped}
 
     mjd = np.array([p["mjd"] for p in points], dtype=np.float64)
     frame = pd.DataFrame({
@@ -100,15 +191,27 @@ def run(settings, model, request):
         t0, t_max = mjd.min(), dm.flux_stats["t_max"]
         to_t = lambda m: (np.asarray(m) - t0) / t_max + t_offset
         grid = np.linspace(mjd.min(), mjd.max() + float(request.get("forecast_days", 30)), GRID_POINTS)
-        bands = sorted({p["band"] for p in points}, key=BANDS.index)
-        band_idx = {b: dm.band_index_map[b] for b in bands}
+        bands = sorted({p["band"] for p in points}, key=lambda b: (BANDS.index(b) if b in BANDS else len(BANDS), b))
+        band_idx = {b: known[b] for b in bands}
         t = torch.tensor(np.tile(to_t(grid), len(bands)), dtype=torch.float32).reshape(1, -1, 1)
         b = torch.tensor(np.repeat([band_idx[x] for x in bands], len(grid)), dtype=torch.long).reshape(1, -1, 1)
         dense = model.decode(out["decoder_inputs"], t, b)
         dense = (dense[0] if isinstance(dense, tuple) else dense).reshape(-1).numpy()
+        band_grid = np.linspace(grid[0], grid[-1], BAND_GRID_POINTS)
+        tb = torch.tensor(np.tile(to_t(band_grid), len(bands)), dtype=torch.float32).reshape(1, -1, 1)
+        bb = torch.tensor(np.repeat([band_idx[x] for x in bands], len(band_grid)), dtype=torch.long).reshape(1, -1, 1)
+        draws, draw_err = predictive_draws(model, out, tb, bb)
 
     to_fluxcal = decoded_to_fluxcal(settings)
     dense_njy = (to_fluxcal(dense) / NJY_TO_FLUXCAL).reshape(len(bands), len(grid))
+    # the uncertainty band: SELDON's predictive distribution as it was trained (Gaussian, variance the points'
+    # own plus the uq_net's), with the latent drawn from its posterior; the 16th to 84th percentile of the draws
+    flux_k, err_k = to_fluxcal(draws, draw_err)
+    rng = np.random.default_rng(0)
+    sampled = (flux_k + rng.standard_normal(flux_k.shape) * err_k) / NJY_TO_FLUXCAL
+    lo, hi = np.percentile(sampled, BAND_PERCENTILES, axis=0)
+    lo = np.array([np.interp(grid, band_grid, row) for row in lo.reshape(len(bands), len(band_grid))])
+    hi = np.array([np.interp(grid, band_grid, row) for row in hi.reshape(len(bands), len(band_grid))])
 
     # how well the curve goes through the points it was given, in their own errors
     at_points = np.array([np.interp(p["mjd"], grid, dense_njy[bands.index(p["band"])]) for p in points])
@@ -119,7 +222,8 @@ def run(settings, model, request):
     curves, peaks = {}, {}
     for i, band in enumerate(bands):
         curve = dense_njy[i]
-        curves[band] = {"mjd": grid.round(3).tolist(), "flux": [round(float(f), 3) for f in curve]}
+        curves[band] = {"mjd": grid.round(3).tolist(), "flux": [round(float(f), 3) for f in curve],
+                        "lo": [round(float(f), 3) for f in lo[i]], "hi": [round(float(f), 3) for f in hi[i]]}
         k = int(np.argmax(curve))
         peak = float(curve[k])
         peaks[band] = {"mjd": round(float(grid[k]), 2), "flux": round(peak, 3),
@@ -127,8 +231,9 @@ def run(settings, model, request):
 
     n_classes = len(settings.class_names)
     return {
-        "too_short": False,
         "n_points": len(points),
+        "min_points": settings.min_points,  # what SELDON was trained with; fewer points fit less reliably
+        "skipped_bands": skipped,
         "n_detections": int(batch["n_detections"][0]),
         "last_mjd": float(mjd.max()),
         "classes": dict(zip(settings.class_names, (round(p, 4) for p in probs[:n_classes]))),
@@ -144,9 +249,13 @@ def main():
     protocol = sys.stdout
     sys.stdout = sys.stderr  # SELDON and torch print; only responses go to the real stdout
     weights, hparams = sys.argv[1:3]
+    filters = sys.argv[3] if len(sys.argv) > 3 else None
     try:
-        settings, model = load(weights, hparams)
-        ready = {"ok": True, "ready": True, "classes": settings.class_names, "min_points": settings.min_points}
+        settings, model = load(weights, hparams, filters)
+        # fit any number of points: the encoder asserts min_points, which the preprocessor is given from here
+        settings.data_module.min_points = 1
+        ready = {"ok": True, "ready": True, "classes": settings.class_names, "min_points": settings.min_points,
+                 "bands": sorted(settings.data_module.band_index_map)}
     except Exception as e:
         ready = {"ok": False, "error": f"loading SELDON: {type(e).__name__}: {e}"}
     print(json.dumps(ready), file=protocol, flush=True)

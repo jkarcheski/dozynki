@@ -223,3 +223,10 @@ body:not(.list-mode) .list-only { display: none; }
 .daily-alert .da-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .daily-alert .da-actions a { color: var(--accent); }
 .daily-alert .err { color: var(--warn); }
+/* SELDON's fits compared (app.js renderSeldon) */
+.seldon-fits { border-collapse: collapse; margin: 4px 0; }
+.seldon-fits th, .seldon-fits td { padding: 2px 6px 2px 0; text-align: left; font-weight: normal; white-space: nowrap; }
+.seldon-fits tr:first-child th { color: var(--muted); }
+.seldon-fits tr.on th:first-child { font-weight: 600; }
+.seldon-fits tr.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+#lc-seldon .seg button { padding: 1px 8px; font-size: 12px; }

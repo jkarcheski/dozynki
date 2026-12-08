@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from . import __version__, accounts, assemble, compare, coverage, db, details, evaluate, export, lists, needle, neighborhood, rejection, search, similar, sky, sources, tns
 from . import nights as night_progress
-from . import daily, examples, nightrun, slack, switches
+from . import config, daily, examples, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
 from .brokers import antares, fink, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
@@ -221,6 +221,7 @@ def get_config(request: Request):
         "accounts": ACCOUNTS,
         "signed_in": bool(request.state.user),
         "babamul_enabled": BABAMUL_ENABLED,
+        "seldon_enabled": config.SELDON_ENABLED,
         "sources": list(sources.SOURCES),
         "data_sources": switches.listing(),  # what the vetter's Sources switches can turn off
         "data_sources_off": sorted(switches.off(_who(request))),
@@ -712,6 +713,20 @@ def object_archival(object_id: str, request: Request, refresh: bool = False):
     if "archival" in switches.off(_who(request)):
         raise HTTPException(409, "archival light curves are switched off in your Sources")
     return assemble.load_archival(object_id, refresh)
+
+
+@app.post("/api/object/{object_id}/seldon")
+def object_seldon(object_id: str, request: Request, refresh: bool = False):
+    """SELDON's fits to the object's LSST, ZTF and YSE PZ light curves, each alone and all together, run only
+    when the vetter asks (assemble.load_seldon). Opinions, so in blind mode only after the labeler's blind label."""
+    if not db.get_queue_item(object_id) or not db.cache_get(object_id, "antares"):
+        raise HTTPException(404, "not in queue")
+    if "seldon" in switches.off(_who(request)):
+        raise HTTPException(409, "SELDON is switched off in your Sources")
+    if _blind(request) and not _has_blind_label(object_id, _who(request)):
+        raise HTTPException(403, "commit a blind label first")
+    assemble.load_seldon(object_id, _who(request), refresh)
+    return assemble.seldon_opinion(object_id, _who(request))
 
 
 @app.get("/api/reveal/{object_id}")

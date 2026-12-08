@@ -8,7 +8,7 @@ const DEFAULT_FOV = 10;
 
 let CFG = null;
 let cur = null;                 // current /api/object payload
-let lcMode = "sci";
+let lcMode = "mag";  // difference mag first; LSST sci mag is a click (or f) away
 let fieldFov = DEFAULT_FOV;
 let selectedPoint = null;
 let form = blankForm();
@@ -201,7 +201,7 @@ function onKey(e) {
   if (e.key === "s") return skip();
   if (e.key === "n") return next();
   if (e.key === "h") return setHost({ hostless: true });
-  if (e.key === "f") return setLcMode({ sci: "flux", flux: "mag", mag: "sci" }[lcMode]);
+  if (e.key === "f") return setLcMode({ mag: "flux", flux: "sci", sci: "mag" }[lcMode]);
   if (e.key === "+" || e.key === "=") return zoom(-1);
   if (e.key === "-") return zoom(1);
 }
@@ -904,11 +904,13 @@ function renderLightcurve(ev) {
         line: { width: 1, color },
       },
       opacity: kind === "detection" ? 1 : limit ? 0.6 : 0.55,
+      meta: limit ? "limit" : undefined,
       hovertemplate: `%{x:.3f}<br>${limit ? (lcMode === "flux" ? "below " : "fainter than ") : ""}%{y:.3g}<extra>${survey} ${band} ${{ upper_limit: "non-detection", forced_limit: `forced, S/N < ${FORCED_DET_SNR}` }[kind] || kind}</extra>`,
     });
   }
   traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces());
   renderArchivalNote(ev.archival);
+  renderSeldonNote();
   if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; return; }
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--ink"), line = css.getPropertyValue("--line");
@@ -920,6 +922,8 @@ function renderLightcurve(ev) {
     yaxis: {
       title: { flux: "difference flux (nJy)", mag: "difference mag (AB)", sci: "total mag (LSST sci; ZTF ref+diff)" }[lcMode],
       autorange: lcMode === "flux" ? true : "reversed", gridcolor: line, zerolinecolor: ink, zeroline: lcMode === "flux",
+      ...((lcMode === "flux" || traces.some((t) => t.meta === "seldon-band")) && yRangeOf(traces)
+        ? { autorange: false, range: yRangeOf(traces) } : {}),
     },
     legend: { orientation: "h", y: -0.18 },
   };
@@ -1534,7 +1538,7 @@ function renderOpinions() {
   renderTnsBanner();
   if (!cur.revealed || !cur.opinions) {
     $("#op-state").textContent = "hidden";
-    el.innerHTML = `<div class="hidden-note">Hidden until you commit a blind label. <details class="info"><summary title="More info">i</summary><div class="info-body">How its nearest labeled objects were labeled, ALeRCE probabilities, Fink classifier scores, Lasair's Sherlock context, LSST reliability / ZTF drb, ANTARES tags and catalog matches, Babamul flags and associations, YSE PZ status and classification, SELDON's classes and fitted light curve.</div></details></div>`;
+    el.innerHTML = `<div class="hidden-note">Hidden until you commit a blind label. <details class="info"><summary title="More info">i</summary><div class="info-body">How its nearest labeled objects were labeled, ALeRCE probabilities, Fink classifier scores, Lasair's Sherlock context, LSST reliability / ZTF drb, ANTARES tags and catalog matches, Babamul flags and associations, YSE PZ status and classification, SELDON's classes and fitted light curve (on request).</div></details></div>`;
     return;
   }
   $("#op-state").textContent = "";
@@ -1592,44 +1596,175 @@ function renderFink(f) {
     + `<tr><th>MJD</th><th>CATS</th><th>p</th><th>SNN</th><th>early Ia</th></tr>${rows}</table></details>`;
 }
 
-// SELDON (brokers/seldon.py), run locally on the LSST light curve: class probabilities, peak per band, and how
-// well its curve goes through the points. Trained on simulated supernova-like transients only.
-function renderSeldon(s) {
-  if (!s || s.off) return "";
-  let html = `<h3>SELDON <span class="muted">local model</span></h3>`;
-  const note = (t) => html + `<div class="muted" style="font-size:12px">${t}</div>`;
-  if (s.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
-  const err = s.errors?.lsst || s.errors?.model;
-  if (err) return note(esc(err).slice(0, 300));
-  const r = s.result;
-  if (!r) return note("not run yet");
-  if (r.too_short) return note(`needs ${r.min_points} LSST points (detections + forced photometry); has ${r.n_points}`);
-  const top = Object.entries(r.classes).sort((a, b) => b[1] - a[1]);
-  html += probBars(Object.fromEntries(top));
-  if (r.other > 0.01) html += `<div class="muted" style="font-size:12px">outside its class list: ${fmt(r.other, 2)}</div>`;
-  const peaks = Object.entries(r.peaks).map(([b, p]) => `${esc(b)} ${p.mag == null ? "—" : fmt(p.mag, 2)} @ ${fmt(p.mjd, 1)}`
-    + (p.mjd > r.last_mjd ? " <span class=\"pill warn\">forecast</span>" : ""));
-  return html + `<div style="font-size:12px">peak (fitted, diff mag @ MJD): ${peaks.join(" · ")}</div>`
-    + `<div style="font-size:12px">fit χ²/point <b>${fmt(r.chi2_per_point, 2)}</b> <span class="muted">· ${r.n_points} points`
-    + ` (${r.n_detections} detections) · trained on simulated SNe only: no AGN, stars or bogus class</span></div>`;
+// SELDON (brokers/seldon.py), run locally when asked: one fit per source (LSST, ZTF, YSE PZ) and one of all
+// together, to compare. Each has class probabilities, a peak per band, and how well its curve goes through its
+// points. SELDON fits difference flux, so its curves are drawn in the Diff mag and Diff flux views only.
+const SELDON_SOURCES = ["lsst", "ztf", "yse", "all"];
+const SELDON_FIT_BUTTON = (label) => `<button class="small" data-seldon-fit title="Run SELDON on this object's LSST, ZTF and YSE PZ light curves, each alone and all together (a few seconds the first time, then about a second each)">${label}</button>`;
+let seldonFitting = false;
+let seldonShown = "all";  // whose fit is drawn on the light curve
+let seldonBands = true;  // its 68% uncertainty band shaded too
+
+function seldonFits() {
+  const s = cur?.revealed && cur.opinions ? cur.opinions.seldon : undefined;
+  return s?.enabled && s.fits ? s : null;
 }
 
-// SELDON's fitted light curve, after the reveal (it is a model's opinion): dashed in each band, dotted past the
-// last point (its forecast). Difference flux, so in the flux and diff mag views only.
+// the fit drawn: the one picked, else the first source with a curve
+function seldonShownFit(s) {
+  const usable = (k) => s.fits[k]?.result?.curves;
+  const key = usable(seldonShown) ? seldonShown : SELDON_SOURCES.find(usable);
+  return key ? [key, s.fits[key]] : [null, null];
+}
+
+function hexAlpha(hex, a) {
+  const n = parseInt(hex.replace("#", ""), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+// The y range of the light curve's points and curves, leaving out SELDON's band (one that reaches zero flux has
+// no faint edge in magnitudes) and, in Diff flux, upper limits (a shallow non-detection's limit can be a million
+// nJy, squashing every real point against zero; it stays drawn, above the plot).
+function yRangeOf(traces) {
+  let lo = Infinity, hi = -Infinity;
+  for (const t of traces) {
+    if (t.meta === "seldon-band" || (lcMode === "flux" && t.meta === "limit")) continue;
+    t.y.forEach((y, i) => {
+      if (y === null || y === undefined || !Number.isFinite(y)) return;
+      const e = t.error_y?.array?.[i] || 0;
+      lo = Math.min(lo, y - e); hi = Math.max(hi, y + e);
+    });
+  }
+  if (!Number.isFinite(lo)) return null;
+  const pad = (hi - lo) * 0.06 || 0.5;
+  return lcMode === "flux" ? [lo - pad, hi + pad] : [hi + pad, lo - pad];
+}
+
+function seldonBandColor(band) {
+  const f = band.includes("_") ? band.split("_")[1] : band;
+  return BAND_COLORS[f] || { o: YSE_BAND_COLORS.orange, c: YSE_BAND_COLORS.cyan, w: YSE_BAND_COLORS.w }[f] || "#888";
+}
+
+const seldonLabel = (s, k) => esc(s.sources?.[k] || k);
+
+function seldonRow(s, key) {
+  const f = s.fits[key], r = f?.result, label = seldonLabel(s, key);
+  const shown = seldonShownFit(s)[0] === key;
+  const cell = (t) => `<tr${shown ? ' class="on"' : ""}><th>${label}</th>${t}</tr>`;
+  if (!f) return cell(`<td colspan="4" class="muted">not fitted</td>`);
+  if (f.errors?.model) return cell(`<td colspan="4" class="muted">${esc(f.errors.model).slice(0, 160)}</td>`);
+  if (!r) return cell(`<td colspan="4" class="muted">${esc(f.errors?.points || "no photometry")}</td>`);
+  if (r.no_points) return cell(`<td colspan="4" class="muted">no points in a band it has a filter for</td>`);
+  const [[c1, p1], [c2, p2] = ["", 0]] = Object.entries(r.classes).sort((a, b) => b[1] - a[1]);
+  const few = r.n_points < r.min_points ? ` <span class="pill warn" title="SELDON was trained on light curves of at least ${r.min_points} points">few</span>` : "";
+  return cell(`<td>${r.n_points}${few}</td><td><b>${esc(c1)}</b> ${fmt(p1, 2)}</td><td>${esc(c2)} ${fmt(p2, 2)}</td>`
+    + `<td>${fmt(r.chi2_per_point, 1)}</td><td><button class="small" data-seldon-show="${key}"${shown ? " disabled" : ""}>${shown ? "drawn" : "draw"}</button>${f.stale ? ' <span class="pill warn" title="its light curve has new points since this fit, or it was made before fits had uncertainty bands">stale</span>' : ""}</td>`);
+}
+
+function renderSeldon(s) {
+  if (s?.off) return "";
+  let html = `<h3>SELDON <span class="muted">local model</span></h3>`;
+  const note = (t) => html + `<div class="muted" style="font-size:12px">${t}</div>`;
+  if (!CFG.seldon_enabled || s?.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
+  if (!s?.fits) return note(`not fitted yet ${SELDON_FIT_BUTTON("Fit SELDON")}`);
+  const stale = Object.values(s.fits).some((f) => f.stale || f.errors?.model);
+  html += `<table class="seldon-fits" style="font-size:12px"><tr><th></th><th>points</th><th>best</th><th>next</th><th title="fit chi-squared per point, in the points' own errors">χ²/pt</th><th></th></tr>`
+    + SELDON_SOURCES.map((k) => seldonRow(s, k)).join("") + `</table>`;
+  if (stale) html += `<div style="font-size:12px">${SELDON_FIT_BUTTON("Fit again")} <span class="muted">(only the stale or failed ones)</span></div>`;
+  const [key, f] = seldonShownFit(s);
+  if (f) {
+    const r = f.result;
+    html += `<div style="font-size:12px;margin-top:6px"><b>${seldonLabel(s, key)}</b>:</div>` + probBars(r.classes);
+    if (r.other > 0.01) html += `<div class="muted" style="font-size:12px">outside its class list: ${fmt(r.other, 2)}</div>`;
+    const peaks = Object.entries(r.peaks).map(([b, p]) => `${esc(b)} ${p.mag == null ? "—" : fmt(p.mag, 2)} @ ${fmt(p.mjd, 1)}`
+      + (p.mjd > r.last_mjd ? ' <span class="pill warn">forecast</span>' : ""));
+    html += `<div style="font-size:12px">peak (fitted, diff mag @ MJD): ${peaks.join(" · ")}</div>`;
+    const skipped = Object.entries(r.skipped_bands || {});
+    if (skipped.length) html += `<div class="muted" style="font-size:12px">left out, no filter curve: ${skipped.map(([b, n]) => `${esc(b)} (${n})`).join(", ")}</div>`;
+  }
+  return html + `<div class="muted" style="font-size:12px">Difference flux only. Trained on simulated SNe in LSST bands: no AGN, stars or bogus class; other filters added from their transmission curves.</div>`;
+}
+
+function renderSeldonNote() {
+  const el = $("#lc-seldon");
+  if (!el) return;
+  const s = cur?.revealed && cur.opinions ? cur.opinions.seldon : undefined;
+  if (s === undefined || s?.off || !CFG.seldon_enabled || s?.enabled === false) { el.innerHTML = ""; return; }
+  if (seldonFitting) { el.textContent = "Fitting SELDON…"; return; }
+  if (!s?.fits) { el.innerHTML = `SELDON: ${SELDON_FIT_BUTTON("Fit SELDON")}`; return; }
+  const [key] = seldonShownFit(s);
+  const pick = SELDON_SOURCES.filter((k) => s.fits[k]?.result?.curves)
+    .map((k) => `<button data-seldon-show="${k}" class="${k === key ? "on" : ""}">${seldonLabel(s, k)}</button>`).join("");
+  const hasBand = key && s.fits[key].result.curves[Object.keys(s.fits[key].result.curves)[0]]?.lo;
+  el.innerHTML = key
+    ? `SELDON fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
+      + `<span class="seg">${pick}</span>`
+      + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${seldonBands ? " checked" : ""}> 68% band</label>`
+        : "")
+    : `SELDON: no fit to draw.`;
+}
+
+async function fitSeldon() {
+  if (!cur || seldonFitting) return;
+  const oid = cur.evidence.object_id;
+  seldonFitting = true;
+  renderSeldonNote();
+  try {
+    const s = await api(`/api/object/${encodeURIComponent(oid)}/seldon`, { method: "POST" });
+    if (cur?.evidence.object_id !== oid) return;  // moved on meanwhile
+    cur.opinions.seldon = s;
+    renderOpinions();
+    if (lcMode === "sci" && seldonShownFit(s)[0]) setLcMode("mag");  // the fit is a difference flux
+  } catch (e) {
+    if (cur?.evidence.object_id === oid) toast(`SELDON failed: ${e.message}`, 5000);
+  } finally {
+    seldonFitting = false;
+    if (cur?.evidence.object_id === oid) renderLightcurve(cur.evidence);
+  }
+}
+
+document.addEventListener("change", (e) => {
+  if (!e.target.matches("[data-seldon-bands]") || !cur) return;
+  seldonBands = e.target.checked;
+  renderLightcurve(cur.evidence);
+});
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-seldon-fit]")) return fitSeldon();
+  const show = e.target.closest("[data-seldon-show]");
+  if (show && cur) {
+    seldonShown = show.dataset.seldonShow;
+    renderOpinions();
+    renderLightcurve(cur.evidence);
+  }
+});
+
+// The drawn SELDON fit, after the reveal (it is a model's opinion): dashed in each band, dotted past the last
+// point (its forecast). Difference flux, so in the Diff mag and Diff flux views only.
 function seldonTraces() {
-  const r = cur?.revealed && cur.opinions?.seldon?.result;
-  if (!r?.curves || lcMode === "sci") return [];
+  const s = seldonFits();
+  if (!s || lcMode === "sci") return [];
+  const [key, f] = seldonShownFit(s);
+  const r = f?.result;
+  if (!r) return [];
   const traces = [];
+  // a flux at or below zero has no magnitude: its side of the band runs off the faint edge of the plot
+  const toY = (v, faint) => lcMode === "flux" ? v : v > 0 ? 31.4 - 2.5 * Math.log10(v) : faint;
   for (const [band, c] of Object.entries(r.curves)) {
-    const color = BAND_COLORS[band] || "#888";
-    const y = c.flux.map((f) => lcMode === "flux" ? f : f > 0 ? 31.4 - 2.5 * Math.log10(f) : null);
+    const color = seldonBandColor(band);
+    if (seldonBands && c.lo && c.hi) {  // the band first, so the curve is drawn over it
+      const edge = { x: c.mjd, mode: "lines", type: "scatter", hoverinfo: "skip", showlegend: false, line: { width: 0, color }, meta: "seldon-band" };
+      traces.push({ ...edge, y: c.hi.map((v) => toY(v, 99)), name: `SELDON ${band} 84%` },
+        { ...edge, y: c.lo.map((v) => toY(v, 99)), name: `SELDON ${band} 16%`, fill: "tonexty", fillcolor: hexAlpha(color, 0.14) });
+    }
+    const y = c.flux.map((v) => toY(v, null));
     const cut = c.mjd.findIndex((m) => m > r.last_mjd);
     const split = cut < 0 ? c.mjd.length : cut;
     for (const [lo, hi, dash, label] of [[0, split, "dash", "fit"], [Math.max(split - 1, 0), c.mjd.length, "dot", "forecast"]]) {
       if (hi - lo < 2) continue;
       traces.push({
         x: c.mjd.slice(lo, hi), y: y.slice(lo, hi), mode: "lines", type: "scatter", hoverinfo: "skip",
-        name: `SELDON ${band} ${label}`, showlegend: false, line: { color, width: 1.5, dash }, opacity: 0.8,
+        name: `SELDON ${s.sources?.[key] || key} ${band} ${label}`, showlegend: false, line: { color, width: 1.5, dash }, opacity: 0.8,
       });
     }
   }
@@ -1817,7 +1952,7 @@ async function commit() {
       cur.revealed = true;
       renderPhase();
       renderOpinions();
-      if (cur.opinions?.seldon?.result?.curves) renderLightcurve(cur.evidence);  // its fitted curve
+      renderLightcurve(cur.evidence);  // SELDON's fit, or its button
       $("#opinions-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else {
       next();

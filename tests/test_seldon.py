@@ -35,13 +35,43 @@ def test_light_curve_is_lsst_detections_and_forced_points_at_other_epochs():
     assert seldon.signature(points) == {"n": 4, "last_mjd": 60010.0004}
 
 
-def test_fetch_without_seldon_configured_or_for_a_ztf_object(monkeypatch):
-    monkeypatch.setattr(config, "SELDON_ENABLED", False)
-    assert seldon.fetch(OID, [_det(60000.0, "r", 1.0)], []) == {"enabled": False}
-    monkeypatch.setattr(config, "SELDON_ENABLED", True)
-    out = seldon.fetch(None, [_det(60000.0, "r", 1.0)], [])
-    assert out["result"] is None and out["errors"] == {"lsst": "LSST objects only"}
-    assert seldon.fetch(OID, [], [])["errors"] == {"lsst": "no LSST photometry"}
+def _yse(mjd, telescope, instrument, band, mag, mag_err=0.1):
+    return {"mjd": mjd, "telescope": telescope, "instrument": instrument, "band": band, "mag": mag, "mag_err": mag_err}
+
+
+def test_yse_pz_points_are_named_by_their_filter():
+    assert seldon.yse_band(_yse(1, "P48", "ZTF-Cam", "r-ZTF", 19)) == "ztf_r"
+    assert seldon.yse_band(_yse(1, "P48", "ZTF-Cam", "g", 19)) == "ztf_g"
+    assert seldon.yse_band(_yse(1, "ATLAS", "HKO", "orange-ATLAS", 19)) == "atlas_o"
+    assert seldon.yse_band(_yse(1, "ATLAS", "ATLAS", "c", 19)) == "atlas_c"
+    assert seldon.yse_band(_yse(1, "Pan-STARRS2", "GPC2", "w", 19)) == "ps1_w"
+    assert seldon.yse_band(_yse(1, "Blanco", "DECam", "Y", 19)) == "decam_y"
+    assert seldon.yse_band(_yse(1, "Rubin_Observatory_/_Simonyi_Survey_Telescope", "LSSTCam", "i-LSST", 19)) == "i"
+    assert seldon.yse_band(_yse(1, "P48", "ZTF-Cam", "Unknown", 19)) is None
+    assert seldon.yse_band(_yse(1, "Swift", "UVOT", "UVW1", 19)) is None
+
+
+def test_each_source_has_its_own_light_curve_and_all_of_them_one_together():
+    ant = [_det(60010.0, "r", 500.0), _det(60011.0, "g", 800.0, survey="ztf")]
+    babamul = {"forced_phot": [_forced(60001.0, "g", 5.0)],
+               "ztf_match": {"forced_phot": [{**_forced(60003.0, "r", 7.0), "survey": "ztf"}]}}
+    yse = [_yse(60011.0002, "P48", "ZTF-Cam", "g-ZTF", 23.9),  # ANTARES's ZTF g point again
+           _yse(60011.0002, "P48", "ZTF-Cam", "g", 23.9),  # and once more, under another band name
+           _yse(60012.0, "ATLAS", "HKO", "orange-ATLAS", 19.0),
+           _yse(60013.0, "ATLAS", "HKO", "orange-ATLAS", 19.5, mag_err=3.0)]  # a non-detection
+    curves = seldon.light_curves(ant, babamul, yse)
+    bands = {k: [(p["mjd"], p["band"]) for p in v] for k, v in curves.items()}
+    assert bands["lsst"] == [(60001.0, "g"), (60010.0, "r")]
+    assert bands["ztf"] == [(60003.0, "ztf_r"), (60011.0, "ztf_g")]
+    assert bands["yse"] == [(60011.0002, "ztf_g"), (60012.0, "atlas_o")]
+    assert bands["all"] == [(60001.0, "g"), (60003.0, "ztf_r"), (60010.0, "r"), (60011.0, "ztf_g"), (60012.0, "atlas_o")]
+    o = curves["yse"][1]
+    assert o["flux"] == pytest.approx(10 ** (-0.4 * (19.0 - 31.4))) and o["flux_err"] == pytest.approx(o["flux"] * 0.1 / 1.0857)
+
+
+def test_a_fit_without_points_is_not_run(monkeypatch):
+    monkeypatch.setattr(seldon._worker, "run", lambda request: pytest.fail("nothing to fit"))
+    assert seldon.fit([]) == {"input": {"n": 0, "last_mjd": None}, "result": None, "errors": {"points": "no photometry"}}
 
 
 def test_hparams_found_beside_the_weights_or_in_the_run_directory(tmp_path):
@@ -89,18 +119,19 @@ def worker(monkeypatch, tmp_path):
 
 def test_the_worker_starts_once_and_answers_each_request(worker):
     w, tmp_path = worker
-    out = seldon.fetch(OID, [_det(60000.0, "r", 1.0), _det(60001.0, "g", 2.0)], [])
-    assert out["errors"] == {} and out["result"] == {"n": 2, "args": [str(tmp_path / "w.ckpt"), str(tmp_path / "hparams.yaml")]}
+    out = seldon.fit(seldon.light_curve([_det(60000.0, "r", 1.0), _det(60001.0, "g", 2.0)], []))
+    assert out["errors"] == {} and out["result"] == {
+        "n": 2, "args": [str(tmp_path / "w.ckpt"), str(tmp_path / "hparams.yaml"), str(seldon.FILTER_DIR)]}
     proc = w.proc
-    assert seldon.fetch(OID, [_det(60000.0, "r", 1.0)], [])["result"]["n"] == 1
+    assert seldon.fit(seldon.light_curve([_det(60000.0, "r", 1.0)], []))["result"]["n"] == 1
     assert w.proc is proc  # the model stays loaded
 
 
 def test_a_worker_that_dies_is_replaced_on_the_next_request(worker):
     w, _ = worker
-    assert "stopped" in seldon.fetch(OID, [_det(60000.0, "y", 1.0)], [])["errors"]["model"]
+    assert "stopped" in seldon.fit(seldon.light_curve([_det(60000.0, "y", 1.0)], []))["errors"]["model"]
     assert w.proc is None
-    assert seldon.fetch(OID, [_det(60000.0, "r", 1.0)], [])["result"]["n"] == 1
+    assert seldon.fit(seldon.light_curve([_det(60000.0, "r", 1.0)], []))["result"]["n"] == 1
 
 
 def test_a_worker_that_cannot_load_is_not_restarted_on_every_object(worker, monkeypatch):
@@ -110,34 +141,105 @@ def test_a_worker_that_cannot_load_is_not_restarted_on_every_object(worker, monk
     real_start = w._start
     monkeypatch.setattr(w, "_start", lambda: (starts.append(1), real_start()))
     for _ in range(2):
-        assert "bad weights" in seldon.fetch(OID, [_det(60000.0, "r", 1.0)], [])["errors"]["model"]
+        assert "bad weights" in seldon.fit(seldon.light_curve([_det(60000.0, "r", 1.0)], []))["errors"]["model"]
     assert w.proc is None and w.failed
 
 
-def test_cached_result_is_redone_only_when_its_light_curve_changes(monkeypatch):
-    monkeypatch.setattr(config, "SELDON_ENABLED", True)
-    oid = "1700000000000000001"
+def _fake_fit(monkeypatch):
     calls = []
-    monkeypatch.setattr(seldon, "fetch", lambda lsst_id, pts, forced: (
-        calls.append(len(seldon.light_curve(pts, forced))),
-        {"enabled": True, "input": seldon.signature(seldon.light_curve(pts, forced)), "result": {"n": 1}, "errors": {}})[1])
-    ant = {"points": [_det(60000.0, "r", 1.0)]}
-    assemble._seldon(oid, ant)
-    assemble._seldon(oid, ant)
-    assert calls == [1]
-    db.cache_put(oid, "babamul", {"enabled": True, "forced_phot": [_forced(59990.0, "r", 0.5)]})
-    assemble._seldon(oid, ant)  # Babamul's forced photometry arrived
-    ant["points"].append(_det(60003.0, "g", 4.0))
-    assemble._seldon(oid, ant)  # a new alert
-    assemble._seldon(oid, ant)
-    assert calls == [1, 2, 3]
-    assemble._seldon(oid, ant, refresh=True)
+    monkeypatch.setattr(seldon, "fit", lambda pts: (
+        calls.append([p["band"] for p in pts]),
+        {"input": seldon.signature(pts), "result": {"n": len(pts)}, "errors": {}})[1])
+    return calls
+
+
+def _cached_object(oid, points):
+    db.add_to_queue(oid, f"ANT_{oid}", 150.0, 2.0, "test", {})
+    db.cache_put(oid, "antares", {"locus_id": f"ANT_{oid}", "ra": 150.0, "dec": 2.0, "points": points})
+
+
+def test_each_fit_is_redone_only_when_its_own_light_curve_changes(monkeypatch):
+    monkeypatch.setattr(config, "SELDON_ENABLED", True)
+    calls = _fake_fit(monkeypatch)
+    oid = "1700000000000000001"
+    _cached_object(oid, [_det(60000.0, "r", 1.0)])
+    out = assemble.load_seldon(oid, "tester")
+    assert sorted(out["fits"]) == ["all", "lsst", "yse", "ztf"] and len(calls) == 4  # every source, even empty
+    assemble.load_seldon(oid, "tester")
     assert len(calls) == 4
+    db.cache_put(oid, "babamul", {"enabled": True, "forced_phot": [_forced(59990.0, "r", 0.5)]})
+    assemble.load_seldon(oid, "tester")  # Babamul's LSST forced photometry arrived: LSST and all again
+    assert calls[4:] == [["r", "r"], ["r", "r"]]
+    db.cache_put(oid, "yse:tester", {"enabled": True, "found": True, "photometry": [_yse(60005.0, "ATLAS", "ATLAS", "o", 18.0)]})
+    assemble.load_seldon(oid, "tester")  # the labeler's YSE PZ photometry: YSE PZ and all again
+    assert calls[6:] == [["atlas_o"], ["r", "r", "atlas_o"]]
+    assemble.load_seldon(oid, "tester", refresh=True)
+    assert len(calls) == 12
+    assert assemble.seldon_opinion(oid, "other")  is None  # cached per labeler: their own YSE PZ login
+    assert not any(f["stale"] for f in assemble.seldon_opinion(oid, "tester")["fits"].values())
 
 
 def test_without_seldon_configured_nothing_is_run(monkeypatch):
     monkeypatch.setattr(config, "SELDON_ENABLED", False)
-    monkeypatch.setattr(seldon, "fetch", lambda *a: pytest.fail("SELDON isn't configured"))
+    monkeypatch.setattr(seldon, "fit", lambda *a: pytest.fail("SELDON isn't configured"))
     oid = "1700000000000000002"
-    assert assemble._seldon(oid, {"points": []})["data"] == {"enabled": False}
-    assert assemble._seldon(oid, {"points": []})["data"] == {"enabled": False}
+    _cached_object(oid, [_det(60000.0, "r", 1.0)])
+    assert assemble.load_seldon(oid, "tester") == {"enabled": False}
+
+
+def test_opening_an_object_never_runs_seldon(monkeypatch):
+    monkeypatch.setattr(config, "SELDON_ENABLED", True)
+    monkeypatch.setattr(seldon, "fit", lambda *a: pytest.fail("SELDON runs only when the vetter asks"))
+    oid = "1700000000000000003"
+    _cached_object(oid, [_det(60000.0, "r", 1.0)])
+    for kind, data in {"alerce": {"errors": {}}, "fink": {"errors": {}}, "babamul": {"enabled": False},
+                       "xmatch": {"errors": {}, "host_candidates": []}}.items():
+        db.cache_put(oid, kind, data)
+    raw = assemble.with_profile(oid, assemble.load(oid), "tester")
+    assert raw["seldon"] is None and assemble.opinions(raw)["seldon"] is None
+    assert "SELDON" not in assemble.quick(oid, "tester")[1]
+
+
+def test_the_fit_button_runs_seldon_after_the_blind_label_and_says_when_a_fit_is_stale(monkeypatch):
+    from fastapi.testclient import TestClient
+    from dozynki import app as app_module
+
+    monkeypatch.setattr(config, "SELDON_ENABLED", True)
+    calls = _fake_fit(monkeypatch)
+    oid = "1700000000000000005"
+    points = [_det(60000.0, "r", 1.0)]
+    _cached_object(oid, points)
+    client = TestClient(app_module.app)
+
+    monkeypatch.setattr(app_module, "_who", lambda request: "tester")
+    monkeypatch.setattr(app_module, "_blind", lambda request: True)
+    monkeypatch.setattr(app_module, "_has_blind_label", lambda object_id, who: False)
+    assert client.post(f"/api/object/{oid}/seldon").status_code == 403 and calls == []
+
+    monkeypatch.setattr(app_module, "_has_blind_label", lambda object_id, who: True)
+    out = client.post(f"/api/object/{oid}/seldon").json()
+    assert out["fits"]["lsst"]["result"] == {"n": 1} and out["sources"]["all"] == "All together"
+    assert not any(f["stale"] for f in out["fits"].values()) and len(calls) == 4
+    client.post(f"/api/object/{oid}/seldon")
+    assert len(calls) == 4  # cached
+
+    db.cache_put(oid, "antares", {"locus_id": f"ANT_{oid}", "ra": 150.0, "dec": 2.0,
+                                  "points": points + [_det(60002.0, "g", 3.0, survey="ztf")]})  # a ZTF alert
+    stale = assemble.seldon_opinion(oid, "tester")["fits"]
+    assert {k for k, f in stale.items() if f["stale"]} == {"ztf", "all"}
+    out = client.post(f"/api/object/{oid}/seldon").json()
+    assert not any(f["stale"] for f in out["fits"].values()) and calls[4:] == [["ztf_g"], ["r", "ztf_g"]]
+
+
+def test_a_fit_made_before_fits_had_bands_is_redone(monkeypatch):
+    monkeypatch.setattr(config, "SELDON_ENABLED", True)
+    oid = "1700000000000000006"
+    _cached_object(oid, [_det(60000.0, "r", 1.0)])
+    old_curve = {"mjd": [60000.0], "flux": [1.0]}
+    monkeypatch.setattr(seldon, "fit", lambda pts: {"input": seldon.signature(pts), "errors": {},
+                                                   "result": {"curves": {"r": old_curve}} if pts else None})
+    assemble.load_seldon(oid, "tester")
+    assert assemble.seldon_opinion(oid, "tester")["fits"]["lsst"]["stale"] is True
+    calls = _fake_fit(monkeypatch)
+    assemble.load_seldon(oid, "tester")
+    assert len(calls) == 2  # LSST and all together had a curve without a band; ZTF and YSE PZ had none

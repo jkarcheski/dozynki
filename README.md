@@ -50,8 +50,10 @@ cp .env.example .env    # add Babamul token (optional) and your labeler name
    curve) is fetched with the Lasair API token a labeler adds on their profile page. It's cached once per object
    and shown to everyone; an ordinary Lasair account gets 100 calls an hour, and a throttled fetch is retried
    after half an hour.
-   SELDON, if set up (see **SELDON** below), gives class probabilities from the LSST light curve and draws its
-   fitted curve over it (dashed; dotted for its 30-day forecast) in the difference flux and mag views.
+   SELDON, if set up (see **SELDON** below), runs when you press **Fit SELDON** (under the light curve, or in
+   its panel): it fits the LSST, ZTF and YSE PZ light curves each on its own and all together, compares their
+   class probabilities in a table, and draws the fit you pick (dashed; dotted for its 30-day forecast; shaded,
+   its 68% uncertainty band) in the Diff mag and Diff flux views. The light curve opens in Diff mag; LSST sci mag is a click (or `f`) away.
 
    **Sources** (next to Blind mode) switches outside sources off for you: YSE PZ, the archival light
    curves, each broker (ALeRCE, Fink, Lasair, Babamul, SELDON) and each crossmatch catalog. A switched-off source is
@@ -167,18 +169,43 @@ The last line puts back the CPU torchvision that hyrax's dependencies replace. T
 `hparams.yaml` are in [hyrax_lessons](https://github.com/lincc-frameworks/hyrax_lessons) (`seldon_model/`, via
 git lfs); copy them to `data/seldon_model/` and set `SELDON_PYTHON` and `SELDON_WEIGHTS` in `.env`.
 
-What it is given: ANTARES's LSST detections and Babamul's LSST forced photometry (nJy, put on SELDON's
-ELAsTiCC FLUXCAL scale as hyrax_seldon's own Babamul consumer does), sorted by MJD and band; never ZTF points.
+SELDON fits **difference** flux (it was trained on ELAsTiCC's difference-image FLUXCAL), never total (sci)
+magnitudes. It is run on four light curves, so their fits can be compared:
+
+| Fit | Points |
+| --- | --- |
+| LSST | ANTARES's LSST detections and Babamul's LSST forced photometry |
+| ZTF | ANTARES's ZTF detections and Babamul's ZTF forced photometry |
+| YSE PZ | your YSE PZ photometry (ZTF, ATLAS, Pan-STARRS, DECam, LSST...), its detections, flux from the magnitude |
+| All together | the three, leaving out YSE PZ points that ANTARES or Babamul already gave |
+
+Fluxes are in nJy, put on SELDON's FLUXCAL scale as hyrax_seldon's own Babamul consumer does, and sorted by MJD
+and band. SELDON was trained on LSST's bands, but it describes every band by its transmission curve (its
+encoder embeds the curve, and its decoder gives a band's flux as the decoded spectrum averaged over it), so
+other filters are added from theirs: ZTF g/r/i, ATLAS c/o, Pan-STARRS1 g/r/i/z/y/w and DECam u/g/r/i/z/Y,
+in `dozynki/seldon_filters/`. A copy of LSST g's own curve added this way gives exactly the built-in g fit.
+A point in a filter without a curve there is left out, and the panel lists it. The curves come from the
+[SVO Filter Profile Service](https://svo2.cab.inta-csic.es/theory/fps/) (Rodrigo et al. 2012, 2020; please
+acknowledge it if you publish with them); `.venv/bin/python -m dozynki.brokers.seldon` fetches them again.
 Mind that:
 
-- It needs at least 32 points (this run's `min_points`); without Babamul forced photometry most LSST
-  objects have fewer, and the panel says so.
+- It fits any number of points. It was trained on light curves of at least 32 (this run's `min_points`), so a
+  fit on fewer is less reliable; the table marks it "few".
+- Filters other than LSST's are outside its training: compare their fits with the LSST one, don't take them alone.
+- The shaded band is SELDON's 68% predictive interval, as it was trained to predict: 64 latents drawn from its
+  posterior, each decoded with the error its uncertainty head (`uq_net`) predicts for each point, and the
+  16th to 84th percentile of the result. The draws are seeded, so a light curve always gets the same band. In
+  Diff mag a band that reaches zero flux runs off the faint edge, so the axis is set by the points and fit.
+- It encodes at most 256 points (this run's `max_length`); a longer light curve, most often "All together", is
+  given its latest 256.
 - It was trained on simulated supernova-like transients only. It has no AGN, star or bogus class, so it
   always picks a supernova type; a high fit χ²/point is the sign that the object isn't one it knows.
 - Points at the same MJD (several bands in one visit) change its result with their order, so the order is
   fixed here; another tool sending them in another order gets slightly different numbers.
-- The model starts in about 6 s the first time, then takes under a second per object. Its result is cached
-  and run again when the light curve it is given changes.
+- It runs only when you press **Fit SELDON**, and only once opinions are shown (after your blind label in
+  blind mode). The model starts in about 6 s the first time, then takes under a second a fit. Fits are cached
+  for you (they include your YSE PZ photometry); a fit whose light curve has grown since is marked stale, and
+  **Fit again** redoes only those.
 
 ## Filter lab: filter out the noise
 
@@ -399,6 +426,7 @@ dozynki/
   similar.py        feature vectors, PCA map and nearest neighbors (similar-objects page)
   brokers/          antares.py, alerce.py, babamul_client.py, fink.py, lasair.py (Sherlock), yse.py (YSE PZ),
                     seldon.py (SELDON, run by seldon_worker.py in its own environment)
+  seldon_filters/   transmission curves of the non-LSST filters SELDON is given (SVO Filter Profile Service)
   db.py             SQLite (data/dozynki.sqlite): queue, cache, labels
   export.py         training-set export
   labels.py         taxonomy
