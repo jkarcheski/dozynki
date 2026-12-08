@@ -841,10 +841,27 @@ function setLcMode(m) {
   if (cur) renderLightcurve(cur.evidence);
 }
 
+// Forced photometry in the difference-mag view, as in ZTF's forced-photometry guide: a point at S/N 3 or more
+// is a magnitude, anything fainter a 5-sigma upper limit from its flux error. Limits are in nJy, AB zero point 31.4.
+const FORCED_DET_SNR = 3, LIMIT_SIGMA = 5;
+const njyToMag = (f) => (f > 0 ? 31.4 - 2.5 * Math.log10(f) : null);
+const magToNjy = (m) => 10 ** (-0.4 * (m - 31.4));
+
+function forcedSnr(p) {
+  return p.snr ?? (p.diff_flux != null && p.diff_flux_err ? p.diff_flux / p.diff_flux_err : null);
+}
+
+// The kind a point is drawn as: forced points split into measured ones and limits in the difference-mag view.
+function drawnKind(p) {
+  if (p.kind !== "forced" || lcMode !== "mag") return p.kind;
+  const snr = forcedSnr(p);
+  return snr !== null && snr < FORCED_DET_SNR ? "forced_limit" : "forced";
+}
+
 function renderLightcurve(ev) {
   const groups = {};
   for (const p of ev.points) {
-    const key = `${p.survey}|${p.band}|${p.kind}`;
+    const key = `${p.survey}|${p.band}|${drawnKind(p)}`;
     (groups[key] ||= []).push(p);
   }
   const traces = [];
@@ -852,14 +869,21 @@ function renderLightcurve(ev) {
     const [survey, band, kind] = key.split("|");
     const color = BAND_COLORS[band?.toLowerCase()] || "#888";
     const symbol = { lsst: "circle", ztf: "square" }[survey];
+    const limit = kind === "upper_limit" || kind === "forced_limit";
     let xs = [], ys = [], err = [], data = [];
     for (const p of pts) {
       let y = null, e = null;
       if (lcMode === "flux") {
-        if (kind === "upper_limit") continue;
-        y = p.diff_flux; e = p.diff_flux_err;
+        // a non-detection's limiting magnitude, drawn as the flux it rules out
+        if (kind === "upper_limit") y = p.lim_mag != null ? magToNjy(p.lim_mag) : null;
+        else { y = p.diff_flux; e = p.diff_flux_err; }
       } else if (lcMode === "mag") {
-        y = kind === "upper_limit" ? p.lim_mag : p.mag; e = kind === "upper_limit" ? null : p.mag_err;
+        if (kind === "upper_limit") y = p.lim_mag;
+        else if (kind === "forced_limit") y = p.diff_flux_err ? njyToMag(LIMIT_SIGMA * p.diff_flux_err) : null;
+        else if (kind === "forced") {
+          y = njyToMag(p.diff_flux);
+          e = y !== null && p.diff_flux_err ? 1.0857 * p.diff_flux_err / p.diff_flux : null;
+        } else { y = p.mag; e = p.mag_err; }
       } else {
         y = p.sci_mag; // ZTF: approximate ref + diff, only when the ref source is the object
         e = p.sci_mag_err;
@@ -871,16 +895,16 @@ function renderLightcurve(ev) {
     const open = kind !== "detection";
     traces.push({
       x: xs, y: ys, customdata: data.map((p) => p.alert_id || ""),
-      error_y: kind === "upper_limit" ? undefined : { array: err, visible: true, thickness: 1, width: 0, color },
+      error_y: limit ? undefined : { array: err, visible: true, thickness: 1, width: 0, color },
       mode: "markers", type: "scatter",
-      name: `${survey.toUpperCase()} ${band}${kind === "forced" ? " (forced)" : kind === "upper_limit" ? " (lim)" : ""}${lcMode === "sci" && survey === "ztf" ? " (ref+diff)" : ""}`,
+      name: `${survey.toUpperCase()} ${band}${{ forced: " (forced)", upper_limit: " (lim)", forced_limit: " (forced lim)" }[kind] || ""}${lcMode === "sci" && survey === "ztf" ? " (ref+diff)" : ""}`,
       marker: {
-        color, size: kind === "upper_limit" ? 7 : 8,
-        symbol: kind === "upper_limit" ? "triangle-down-open" : open ? `${symbol}-open` : symbol,
+        color, size: limit ? 7 : 8,
+        symbol: limit ? "triangle-down-open" : open ? `${symbol}-open` : symbol,
         line: { width: 1, color },
       },
-      opacity: kind === "detection" ? 1 : 0.55,
-      hovertemplate: `%{x:.3f}<br>%{y:.3g}<extra>${survey} ${band} ${kind}</extra>`,
+      opacity: kind === "detection" ? 1 : limit ? 0.6 : 0.55,
+      hovertemplate: `%{x:.3f}<br>${limit ? (lcMode === "flux" ? "below " : "fainter than ") : ""}%{y:.3g}<extra>${survey} ${band} ${{ upper_limit: "non-detection", forced_limit: `forced, S/N < ${FORCED_DET_SNR}` }[kind] || kind}</extra>`,
     });
   }
   traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces());

@@ -73,7 +73,7 @@ const Tour = (() => {
         { el: ".field-card", title: "Field",
           body: "The surrounding sky from Legacy Survey and Aladin. Click near a galaxy to pick it as the host; the numbers rank candidates by directional light radius (DLR). Scroll to zoom." },
         { el: card("#lc"), title: "Light curve",
-          body: "Click a point to see its cutouts. Switch between science magnitude, difference flux and difference magnitude. Open symbols are forced photometry. The detection-offset plot beside it shows whether detections land in the same place, which helps catch artifacts and moving objects." },
+          body: "Click a point to see its cutouts. Switch between science magnitude, difference flux and difference magnitude. Open symbols are forced photometry; down triangles are non-detections. The detection-offset plot beside it shows whether detections land in the same place, which helps catch artifacts and moving objects." },
         { el: card("#xmatch"), title: "Independent crossmatch",
           body: "Catalog sources near the object, fetched by DOZYNKI itself and not taken from a broker. Change the radius, or check SkyBoT for known asteroids." },
         { el: "#opinions-card", title: "Classifiers & context",
