@@ -9,20 +9,27 @@ build_list() makes an object list (lists.py) of the LSST loci ANTARES matched to
 classified ones. TNS reports are mostly bright supernovae, and classified ones even more so, so the list
 is a sample of what TNS reports, not of the LSST stream. Being a list, it stays out of the analysis pages'
 random sample unless chosen as the population.
+
+ANTARES seems to match a locus to TNS only as its alerts arrive, so an object reported to TNS after its last
+alert can go unmatched. fetch_matches() then asks ALeRCE's TNS lookup at the object's position
+(alerce.tns_matches); those matches carry source "alerce". A cached "no match" is asked again after
+RECHECK_SECONDS, since the object may have been reported since.
 """
 
 import json
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 
 from . import assemble, db, lists
-from .brokers import antares
+from .brokers import alerce, antares
 
 CATALOG = "tns_public_objects"  # ANTARES's catalog name, in a locus's catalogs
 LIST_ALL = "TNS (ANTARES match)"
 LIST_CLASSIFIED = "TNS classified (ANTARES match)"
 WORKERS = 8
+RECHECK_SECONDS = 86400  # a cached "no TNS match" is asked again (of ALeRCE) after this long
 
 # TNS types -> (DOZYNKI class, transient subclass), first match wins. Gap transients (ILRT, LRN, LBV
 # eruptions, SN impostors) count as SN-like; M-dwarf flares go with CVs and novae. Galaxy, Other,
@@ -55,6 +62,38 @@ def best(matches):
 def listed(antares_data):
     """Whether ANTARES lists a TNS match on the locus (its cached payload's catalogs)."""
     return CATALOG in ((antares_data or {}).get("catalogs") or [])
+
+
+def stale(hit, antares_data):
+    """Whether a cached TNS match (db.cache_get(..., "tns"), or None) needs fetching again: never fetched, or cached
+    empty while ANTARES's payload now lists a match (checked before the object was reported to TNS) or more than
+    RECHECK_SECONDS ago (it may have been reported since, and ANTARES may not have noticed: fetch_matches)."""
+    if hit is None:
+        return True
+    if hit["data"]:
+        return False
+    if listed(antares_data):
+        return True
+    age = datetime.now(timezone.utc) - datetime.fromisoformat(hit["fetched_at"])
+    return age.total_seconds() > RECHECK_SECONDS
+
+
+def fetch_matches(object_id, locus_id, ra, dec, ask_antares=True):
+    """The object's TNS matches: ANTARES's for the locus, else ALeRCE's TNS lookup at (ra, dec). ask_antares=False
+    skips ANTARES when its payload already says it has none. Raises when the broker asked doesn't answer."""
+    matches = antares.tns_matches(locus_id) if ask_antares and locus_id else []
+    if not matches and ra is not None and dec is not None:
+        matches = alerce.tns_matches(ra, dec, object_id)
+    return matches
+
+
+def _position(object_id):
+    """(ra, dec) from the cached ANTARES payload, else the queue; (None, None) if neither has it."""
+    a = db.cache_get(object_id, "antares")
+    if a and (a["data"] or {}).get("ra") is not None:
+        return a["data"]["ra"], a["data"]["dec"]
+    q = db.get_queue_item(object_id)
+    return (q["ra"], q["dec"]) if q else (None, None)
 
 
 def summary(match):
@@ -156,8 +195,8 @@ def _build(classified_only):
 
 
 def tns_for(object_id, locus_id):
-    """Fetch and cache the object's TNS matches; [] when it has none."""
-    matches = antares.tns_matches(locus_id)
+    """Fetch and cache the object's TNS matches (ANTARES's, else ALeRCE's: fetch_matches); [] when it has none."""
+    matches = fetch_matches(object_id, locus_id, *_position(object_id))
     db.cache_put(object_id, "tns", matches)
     return matches
 
@@ -186,13 +225,14 @@ def check_tns():
 
 def status_of(object_id):
     """{tns: "matched" | "none" | None (never checked), tns_name, tns_type, tns_checked_at} for one object: its cached
-    TNS matches, else whether its cached ANTARES payload listed a TNS match (then the name is unknown until checked)."""
+    TNS matches, else whether its cached ANTARES payload listed a TNS match (then the name is unknown until checked).
+    A cached "no match" from before ANTARES listed one counts as matched, as the vetter's banner does."""
     c = db.cache_get(object_id, "tns")
-    if c is not None:
+    a = db.cache_get(object_id, "antares")
+    if c is not None and not stale(c, a and a["data"]):
         m = best(c["data"])
         return {"tns": "matched" if m else "none", "tns_name": m and m["name"], "tns_type": m and m.get("type"),
                 "tns_checked_at": c["fetched_at"]}
-    a = db.cache_get(object_id, "antares")
     if a is None:
         return {"tns": None, "tns_name": None, "tns_type": None, "tns_checked_at": None}
     return {"tns": "matched" if listed(a["data"]) else "none", "tns_name": None, "tns_type": None, "tns_checked_at": a["fetched_at"]}
@@ -241,7 +281,7 @@ def _lookup_one(i, line):
         out.update(locus_id=loc["locus_id"], object_id=loc["dia_object_id"] and str(loc["dia_object_id"]), ra=loc["ra"], dec=loc["dec"])
         if not loc["locus_id"]:
             raise LookupError("ANTARES's search is failing, so its TNS match can't be read")
-        out["matches"] = antares.tns_matches(loc["locus_id"])
+        out["matches"] = fetch_matches(out["object_id"], loc["locus_id"], loc["ra"], loc["dec"])
         if out["object_id"] and db.get_queue_item(out["object_id"]):
             db.cache_put(out["object_id"], "tns", out["matches"])
     except LookupError as err:

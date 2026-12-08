@@ -1,6 +1,9 @@
 """ALeRCE classifier probabilities for the LSST object and its ZTF counterpart, and ZTF objects
 and light curves for when ANTARES's search is down."""
 
+import math
+
+import requests
 from alerce.core import Alerce
 
 from .antares import SURVEY_ZTF_CAND, SURVEY_ZTF_ULIM, _normalize
@@ -115,3 +118,45 @@ def fetch(dia_object_id, ztf_object_id=None):
         except Exception as e:
             result["errors"]["ztf"] = str(e)
     return result
+
+
+# ---------- TNS, for objects ANTARES hasn't matched ----------
+
+TNS_SEARCH = "https://api.alerce.online/tns/v1/search"  # the TNS lookup ALeRCE's explorer uses; no token needed
+TNS_RADIUS_ARCSEC = 2.0  # a TNS object farther than this is someone else's, unless TNS lists this object's ID
+TNS_TIMEOUT = 15
+
+
+def _sep_arcsec(ra1, dec1, ra2, dec2):
+    r1, d1, r2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
+    h = math.sin((d2 - d1) / 2) ** 2 + math.cos(d1) * math.cos(d2) * math.sin((r2 - r1) / 2) ** 2
+    return math.degrees(2 * math.asin(min(1.0, math.sqrt(h)))) * 3600
+
+
+def tns_matches(ra, dec, dia_object_id=None):
+    """The TNS object nearest (ra, dec) as ALeRCE's TNS lookup finds it, in antares.tns_matches's shape ([] or one
+    match), for loci ANTARES hasn't matched to its copy of TNS (it seems to match only as alerts arrive).
+    It is kept only within TNS_RADIUS_ARCSEC, or when TNS lists dia_object_id among its internal names.
+    Raises when ALeRCE doesn't answer, so a failure isn't cached as "no match"."""
+    r = requests.post(TNS_SEARCH, json={"ra": ra, "dec": dec}, timeout=TNS_TIMEOUT)
+    r.raise_for_status()
+    p = (r.json() or {}).get("object_data")
+    if not p or not p.get("objname"):
+        return []
+    sep = _sep_arcsec(ra, dec, float(p["radeg"]), float(p["decdeg"])) if p.get("radeg") is not None else None
+    names = f"{p.get('discoverer_internal_name') or ''},{p.get('internal_names') or ''}"
+    own = bool(dia_object_id) and str(dia_object_id) in names
+    if not own and (sep is None or sep > TNS_RADIUS_ARCSEC):
+        return []
+    group = p.get("reporting_group")
+    return [{
+        "name": f"{p.get('name_prefix') or 'AT'} {p['objname']}",
+        "type": (p.get("object_type") or {}).get("name") or None,
+        "redshift": p.get("redshift"),  # the transient's, set by TNS from a classification spectrum
+        "host_redshift": p.get("host_redshift"),
+        "discovered": p.get("discoverydate"),
+        "reported": None,  # ALeRCE's lookup doesn't say when TNS received the report
+        "reporting_group": group.get("group_name") if isinstance(group, dict) else group,
+        "sep": round(sep, 3) if sep is not None else None,
+        "source": "alerce",
+    }]

@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from datetime import datetime, timedelta, timezone
 
-from .config import DB_PATH, LABELER
+from .config import DB_PATH, LABELER, SELDON_VERSION
 
 _lock = threading.Lock()
 
@@ -242,6 +242,15 @@ _conn.execute("INSERT OR IGNORE INTO queue_status (object_id, labeler, status) "
 _conn.execute("UPDATE queue SET status = 'pending' WHERE status IN ('labeled', 'skipped', 'watch')")
 # YSE PZ matches were once cached per object with a server-wide login; now they are each labeler's own.
 _conn.execute("DELETE FROM cache WHERE kind = 'yse'")
+# SELDON's fits were once cached per labeler only ("seldon:<labeler>"); now per model version too
+# ("seldon@<version>:<labeler>", assemble.seldon_kind). Those from before are this version's. The single-fit form
+# before that ("seldon") is dropped.
+_conn.execute("DELETE FROM cache WHERE kind = 'seldon'")
+if SELDON_VERSION:
+    _conn.execute("INSERT OR IGNORE INTO cache (object_id, kind, fetched_at, payload) "
+                  "SELECT object_id, 'seldon@' || ? || ':' || substr(kind, 8), fetched_at, json_set(payload, '$.version', ?) "
+                  "FROM cache WHERE kind LIKE 'seldon:%'", (SELDON_VERSION, SELDON_VERSION))
+    _conn.execute("DELETE FROM cache WHERE kind LIKE 'seldon:%'")
 _conn.commit()
 
 
@@ -284,13 +293,15 @@ def add_to_queue(object_id, antares_locus, ra, dec, source, source_params, summa
                    (source, json.dumps(source_params), now(), str(object_id))).rowcount
 
 
-def add_many_screening(rows, screen):
+def add_many_screening(rows, screen, rescreen=()):
     """Queue (object_id, antares_locus, ra, dec, source, source_params, summary) rows as 'screening'
     in one transaction, keeping their order; returns how many were new.
 
     An object another filter pulled earlier is taken over and screened again with this one, so a
     run's counts are this filter's verdicts; one cleared from this filter's haystack is screened again
-    too. Either way a cleared object comes back, while labels, skips and the watchlist stay.
+    too, and so is one in rescreen (object ids: alerts newer than someone's label, nightrun.py) that this
+    filter already holds. Either way a cleared object comes back, while labels, skips and the watchlist stay;
+    the summary (n_det, first and last alert) is the listing's, so screen.py sees the light curve has grown.
     Random-mode objects are left as they are."""
     t = now()
     rows = [(str(oid), locus, ra, dec, source, params, sm) for oid, locus, ra, dec, source, params, sm in rows]
@@ -305,11 +316,16 @@ def add_many_screening(rows, screen):
         held = {r[0]: r[1] for r in _conn.execute(
             "SELECT object_id, screen FROM queue WHERE screen IS NOT NULL AND (screen != ? OR EXISTS "
             "(SELECT 1 FROM queue_status s WHERE s.object_id = queue.object_id AND s.status = 'cleared'))", (screen,))}
+        if rescreen:
+            rescreen = {str(o) for o in rescreen}
+            held |= {r[0]: r[1] for r in _conn.execute("SELECT object_id, screen FROM queue WHERE screen = ?", (screen,))
+                     if r[0] in rescreen and r[0] not in held}
         moved = [(source, json.dumps({**params, **({"taken_from_screen": held[oid]} if held[oid] != screen else {})}),
-                  t, screen, oid)
+                  t, screen, sm.get("n_det"), sm.get("first_mjd"), sm.get("last_mjd"), oid)
                  for oid, locus, ra, dec, source, params, sm in rows if oid in held]
         _conn.executemany("UPDATE queue SET source = ?, source_params = ?, added_at = ?, screen = ?, screen_result = NULL, "
-                          "status = 'screening' WHERE object_id = ?", moved)
+                          "status = 'screening', n_det = COALESCE(?, n_det), first_mjd = COALESCE(?, first_mjd), "
+                          "last_mjd = COALESCE(?, last_mjd) WHERE object_id = ?", moved)
         _conn.executemany("DELETE FROM queue_status WHERE object_id = ? AND status = 'cleared'", [(m[-1],) for m in moved])
         _conn.commit()
         return added
@@ -452,6 +468,42 @@ def set_status(object_id, labeler, status):
                 (object_id, labeler, status))
 
 
+VETTED = ("labeled", "watch")  # the statuses an object with alerts newer than its label leaves (skipped stays)
+
+
+def _mjd(iso):
+    t = datetime.fromisoformat(iso)
+    return (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp() / 86400 + 40587  # stamps are UTC
+
+
+def _vetted_labels(object_ids):
+    """[(object_id, labeler, latest label time as MJD)] for each labeler who labeled (or watches) one of these."""
+    out, ids = [], [str(o) for o in object_ids]
+    for i in range(0, len(ids), 900):  # under SQLite's limit on ? per statement
+        chunk = ids[i:i + 900]
+        out += [(r["object_id"], r["labeler"], _mjd(r["at"])) for r in query(
+            f"SELECT s.object_id, s.labeler, MAX(l.created_at) AS at FROM queue_status s "
+            f"JOIN labels l ON l.object_id = s.object_id AND COALESCE(l.labeler, 'anonymous') = s.labeler "
+            f"WHERE s.status IN ({','.join('?' * len(VETTED))}) AND s.object_id IN ({','.join('?' * len(chunk))}) "
+            f"GROUP BY s.object_id, s.labeler", (*VETTED, *chunk))]
+    return out
+
+
+def labeled_before(newest):
+    """Of {object_id: MJD of its newest alert}, the ids someone labeled (or watches) since before that alert."""
+    newest = {str(k): v for k, v in newest.items() if v is not None}
+    return {oid for oid, _, at in _vetted_labels(newest) if at < newest[oid]}
+
+
+def requeue_if_newer(object_id, newest_mjd):
+    """Put object_id back in the queue of each labeler whose latest label predates its newest alert (newest_mjd):
+    their labels and the alert history stay, only the labeled/watch status goes. Returns those labelers."""
+    back = [lab for _, lab, at in _vetted_labels([object_id]) if at < newest_mjd]
+    for lab in back:
+        set_status(object_id, lab, None)
+    return back
+
+
 def watched(labeler):
     return query("SELECT q.* FROM queue q JOIN queue_status s USING (object_id) WHERE s.labeler = ? AND s.status = 'watch'",
                  (labeler,))
@@ -459,27 +511,48 @@ def watched(labeler):
 
 def watchlist(labeler, since=None):
     """This labeler's watched objects with the label that put each on the list, newest first;
-    since (YYYY-MM-DD, UTC) keeps those flagged on or after that day."""
+    since (YYYY-MM-DD, UTC) keeps those flagged on or after that day.
+
+    On the list means their latest label has the watch flag (or the object is parked as 'watch'): putting it back
+    in the queue (by hand, a recheck or newer alerts) keeps it here, with in_queue set while it waits to be vetted,
+    until it is labeled again without "watch"."""
     return query("""
         SELECT q.object_id, q.antares_locus, q.ra, q.dec, l.klass, l.subclass, l.confidence, l.flags, l.notes,
-               l.phase, l.created_at AS flagged_at
-        FROM queue_status s JOIN queue q USING (object_id)
-        JOIN labels l ON l.id = (SELECT MAX(id) FROM labels WHERE object_id = s.object_id AND labeler = s.labeler)
-        WHERE s.labeler = ? AND s.status = 'watch' AND (? IS NULL OR l.created_at >= ?)
-        ORDER BY l.created_at DESC""", (labeler, since, since))
+               l.phase, l.created_at AS flagged_at, s.status IS NULL AND q.status = 'pending' AS in_queue
+        FROM labels l JOIN queue q USING (object_id)
+        LEFT JOIN queue_status s ON s.object_id = l.object_id AND s.labeler = ?
+        WHERE l.id IN (SELECT MAX(id) FROM labels WHERE COALESCE(labeler, 'anonymous') = ? GROUP BY object_id)
+          AND (s.status = 'watch' OR EXISTS (SELECT 1 FROM json_each(l.flags) WHERE value = 'watch'))
+          AND (? IS NULL OR l.created_at >= ?)
+        ORDER BY l.created_at DESC""", (labeler, labeler, since, since))
+
+
+def back_to_queue(object_id, labeler):
+    """Put one of this labeler's watched objects in their queue: their status goes (watch, or cleared), and if a filter
+    threw it out it is ready again (its screen_result stays). False if it isn't on their watchlist or already waits."""
+    row = next((r for r in watchlist(labeler) if r["object_id"] == object_id), None)
+    if row is None or row["in_queue"]:
+        return False
+    set_status(object_id, labeler, None)
+    execute("UPDATE queue SET status = 'pending' WHERE object_id = ? AND status = 'filtered'", (object_id,))
+    return True
 
 
 def transients(labeler, also=False):
-    """This labeler's objects whose latest label is transient, newest first; also=True instead keeps those
-    with another primary class that list transient as a "could also be"."""
-    test = ("l.klass != 'transient' AND EXISTS (SELECT 1 FROM json_each(l.alt_classes) WHERE value = 'transient')"
-            if also else "l.klass = 'transient'")
+    return labeled_as(labeler, "transient", also)
+
+
+def labeled_as(labeler, klass, also=False):
+    """This labeler's objects whose latest label is klass, newest first; also=True instead keeps those
+    with another primary class that list klass as a "could also be"."""
+    test = ("l.klass != :k AND EXISTS (SELECT 1 FROM json_each(l.alt_classes) WHERE value = :k)"
+            if also else "l.klass = :k")
     return query(f"""
         SELECT l.object_id, q.antares_locus, q.ra, q.dec, l.klass, l.alt_classes, l.subclass, l.confidence, l.flags,
-               l.notes, l.phase, l.created_at AS labeled_at
+               l.phase, l.created_at AS labeled_at
         FROM labels l LEFT JOIN queue q USING (object_id)
-        WHERE l.id IN (SELECT MAX(id) FROM labels WHERE labeler = ? GROUP BY object_id) AND {test}
-        ORDER BY l.created_at DESC""", (labeler,))
+        WHERE l.id IN (SELECT MAX(id) FROM labels WHERE labeler = :who GROUP BY object_id) AND {test}
+        ORDER BY l.created_at DESC""", {"who": labeler, "k": klass})
 
 
 # kind -> function applied to a cached payload as it's read (crossmatch.expand for "xmatch", registered there)
@@ -626,6 +699,7 @@ def stats(labeler):
     q = {"pending": count_pending(labeler)}
     q |= {r["status"]: r["n"] for r in query("SELECT status, COUNT(*) n FROM queue_status WHERE labeler = ? GROUP BY status",
                                              (labeler,))}
+    q["watch"] = len(watchlist(labeler))  # the watchlist page's count, including watched objects back in the queue
     # Latest label per object decides its class in the tally.
     by_class = query(
         "SELECT klass, COUNT(*) n FROM labels WHERE id IN (SELECT MAX(id) FROM labels GROUP BY object_id) GROUP BY klass"
@@ -634,7 +708,15 @@ def stats(labeler):
         "SELECT COUNT(*) n FROM (SELECT object_id FROM labels GROUP BY object_id "
         "HAVING COUNT(DISTINCT klass) > 1)"
     )[0]["n"]
-    return {"queue": q, "by_class": {r["klass"]: r["n"] for r in by_class}, "revised_after_reveal": changed}
+    # Every object this labeler has labeled (the leaderboard's count), by where it is now in their queue: an object
+    # leaves "labeled" when it's watched, comes back after a newer alert (requeue_if_newer, the daily recheck), or
+    # is then cleared; its labels stay either way.
+    where = {r["st"]: r["n"] for r in query(
+        "SELECT COALESCE(s.status, 'requeued') st, COUNT(*) n FROM (SELECT DISTINCT object_id FROM labels WHERE labeler = ?) l "
+        "LEFT JOIN queue_status s ON s.object_id = l.object_id AND s.labeler = ? GROUP BY st", (labeler, labeler))}
+    labeled = {"total": sum(where.values()), "done": where.get("labeled", 0), "watch": where.get("watch", 0),
+               "requeued": where.get("requeued", 0), "cleared": where.get("cleared", 0), "skipped": where.get("skipped", 0)}
+    return {"queue": q, "labeled": labeled, "by_class": {r["klass"]: r["n"] for r in by_class}, "revised_after_reveal": changed}
 
 
 # Guests label as "guest:<random id>" (accounts.py); the leaderboard counts them together.

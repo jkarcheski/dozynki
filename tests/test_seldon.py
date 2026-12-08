@@ -277,3 +277,25 @@ def test_a_fit_made_from_nightly_means_is_redone_with_every_point():
     fit = lambda **extra: {"input": seldon.signature(points), "result": {"n_given": 3, "curves": {"r": curve}, **extra}}
     assert not assemble._seldon_outdated(fit(), points)
     assert assemble._seldon_outdated(fit(reduced="nightly means"), points)
+
+
+def test_a_fit_can_be_limited_to_a_time_range_which_stays_until_the_whole_light_curve_is_asked_for(monkeypatch):
+    from fastapi.testclient import TestClient
+    from dozynki import app as app_module
+
+    monkeypatch.setattr(config, "SELDON_ENABLED", True)
+    monkeypatch.setattr(app_module, "_who", lambda request: "tester")
+    monkeypatch.setattr(app_module, "_blind", lambda request: False)
+    calls = _fake_fit(monkeypatch)
+    oid = "1700000000000000007"
+    # an early detection the labeler doesn't trust, then the main peak
+    _cached_object(oid, [_det(60000.0, "g", 5.0)] + [_det(60300.0 + k, "r", 100.0) for k in range(3)])
+    client = TestClient(app_module.app)
+    assert client.post(f"/api/object/{oid}/seldon?window=60300,60400").json()["window"] == [60300.0, 60400.0]
+    assert calls[:2] == [["r", "r", "r"], []]  # LSST, then ZTF: only the peak
+    out = client.post(f"/api/object/{oid}/seldon").json()  # the cached fits, of that range, not stale
+    assert out["window"] == [60300.0, 60400.0] and len(calls) == 4 and not any(f["stale"] for f in out["fits"].values())
+    assert client.post(f"/api/object/{oid}/seldon?window=all").json()["window"] is None
+    assert calls[4] == ["g", "r", "r", "r"]
+    assert client.post(f"/api/object/{oid}/seldon?window=60400,60300").status_code == 400
+    assert client.post(f"/api/object/{oid}/seldon?window=peak").status_code == 400

@@ -5,6 +5,7 @@ evidence (always shown) and broker opinions (hidden until a blind label exists).
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import requests
 
@@ -196,13 +197,20 @@ def _archival_failed(object_id):
 
 
 def tns_matches(object_id, ant):
-    """The object's TNS matches, nearest first: its cached TNS match, fetched (and cached, as
-    tns.tns_for does) when ANTARES lists one that isn't cached yet."""
-    from .tns import listed  # tns imports this module
+    """The object's TNS matches, nearest first: its cached TNS match, fetched (and cached, as tns.tns_for does)
+    when none is cached, or "none" was cached before ANTARES listed one or long enough ago to ask again (tns.stale).
+    ANTARES is asked only when its payload lists a match; otherwise ALeRCE's TNS lookup is (tns.fetch_matches).
+    If ALeRCE doesn't answer, what is cached stands, and it is asked again on the next open."""
+    from .tns import fetch_matches, listed, stale  # tns imports this module
     hit = db.cache_get(object_id, "tns")
-    if hit is None and listed(ant):
-        db.cache_put(object_id, "tns", antares.tns_matches(ant["locus_id"]))
-        hit = db.cache_get(object_id, "tns")
+    if stale(hit, ant):
+        try:
+            db.cache_put(object_id, "tns", fetch_matches(object_id, ant["locus_id"], ant.get("ra"), ant.get("dec"),
+                                                         ask_antares=listed(ant)))
+            hit = db.cache_get(object_id, "tns")
+        except Exception:
+            if listed(ant):
+                raise  # ANTARES didn't answer (app._opinions says so)
     return sorted(hit["data"] if hit else [], key=lambda m: m["sep"] if m.get("sep") is not None else 99)
 
 
@@ -223,17 +231,33 @@ def with_yse(object_id, raw, labeler, refresh=False):
 SELDON_RETRY_SECONDS = 1800  # a failed SELDON run is tried again after this long
 
 
-def seldon_kind(labeler):
-    """SELDON's fits are cached per labeler: they include the labeler's own YSE PZ photometry."""
-    return f"seldon:{labeler}"
+def seldon_kind(labeler, version=None):
+    """SELDON's fits are cached per model version (config.SELDON_VERSION), so fits by different models sit side by
+    side, and per labeler: they include the labeler's own YSE PZ photometry."""
+    return f"seldon@{version or config.SELDON_VERSION}:{labeler}"
 
 
-def _seldon_curves(raw):
-    """{source: points} SELDON is given (brokers/seldon.light_curves), from raw's ANTARES, Babamul and YSE PZ."""
+def seldon_versions():
+    """{version: number of objects with its fits cached}, every SELDON version any labeler has fits from."""
+    return {r["version"]: r["n"] for r in db.query(
+        "SELECT substr(kind, 8, instr(kind, ':') - 8) AS version, COUNT(DISTINCT object_id) AS n FROM cache "
+        "WHERE kind LIKE 'seldon@%' GROUP BY version ORDER BY version")}
+
+
+def _seldon_curves(raw, window=None):
+    """{source: points} SELDON is given (brokers/seldon.light_curves), from raw's ANTARES, Babamul and YSE PZ;
+    with a window [mjd_min, mjd_max], only the points in it."""
     data = lambda kind: (raw.get(kind) or {}).get("data") or {}
     yse_data = data("yse")
-    return seldon.light_curves(data("antares").get("points"), data("babamul"),
-                               None if yse_data.get("off") else yse_data.get("photometry"))
+    curves = seldon.light_curves(data("antares").get("points"), data("babamul"),
+                                 None if yse_data.get("off") else yse_data.get("photometry"))
+    if not window:
+        return curves
+    lo, hi = window
+    return {source: [p for p in points if lo <= p["mjd"] <= hi] for source, points in curves.items()}
+
+
+SELDON_KEEP_WINDOW = object()  # load_seldon: fit the range the cached fits were made on
 
 
 def _seldon_raw(object_id, labeler):
@@ -243,22 +267,28 @@ def _seldon_raw(object_id, labeler):
     return raw
 
 
-def load_seldon(object_id, labeler, refresh=False):
+def load_seldon(object_id, labeler, refresh=False, window=SELDON_KEEP_WINDOW):
     """SELDON's fits for the vetter, which asks for them ("Fit SELDON"): one per source and one of all together,
     each from the cache unless its light curve has changed since, it failed a while ago, or on refresh. About 6 s
-    when the model isn't loaded yet, then under a second a fit."""
+    when the model isn't loaded yet, then under a second a fit (longer for hundreds of points).
+
+    window: [mjd_min, mjd_max] to fit only the points in that range (say, the main peak, leaving out early points
+    the labeler doesn't trust), None for the whole light curve; by default the range the cached fits used."""
     if not config.SELDON_ENABLED:
         return {"enabled": False}
     kind = seldon_kind(labeler)
     hit = db.cache_get(object_id, kind)
-    fits = dict(hit["data"].get("fits") or {}) if hit else {}
-    changed = hit is None
-    for source, points in _seldon_curves(_seldon_raw(object_id, labeler)).items():
+    old_window = hit["data"].get("window") if hit else None
+    window = old_window if window is SELDON_KEEP_WINDOW else (list(window) if window else None)
+    fits = dict(hit["data"].get("fits") or {}) if hit and window == old_window else {}
+    changed = hit is None or window != old_window
+    for source, points in _seldon_curves(_seldon_raw(object_id, labeler), window).items():
         old = fits.get(source)
         if refresh or not old or _seldon_outdated(old, points) or _seldon_failed(old, hit):
             fits[source] = seldon.fit(points)
             changed = True
-    data = {"enabled": True, "fits": fits}
+    data = {"enabled": True, "version": config.SELDON_VERSION, "weights": Path(config.SELDON_WEIGHTS).name, "window": window,
+            "fits": fits}
     if changed:
         db.cache_put(object_id, kind, data)
     return data
@@ -287,7 +317,7 @@ def _seldon_opinion(raw):
     data = (raw.get("seldon") or {}).get("data")
     if not data or data.get("off") or not data.get("enabled"):
         return data
-    curves = _seldon_curves(raw)
+    curves = _seldon_curves(raw, data.get("window"))
     return data | {"sources": seldon.SOURCES,
                    "fits": {source: fit | {"stale": _seldon_outdated(fit, curves.get(source, []))}
                             for source, fit in (data.get("fits") or {}).items()}}

@@ -65,10 +65,30 @@
     <div id="tiles" class="tiles"></div>
     <div id="class-bar" class="class-bar"></div>
     <div id="class-legend" class="legend-row"></div>
-    <div class="hint">Your transient candidates, by your latest label on each object:
-      labeled transient (<a href="/api/transients.csv" download>CSV</a> · <a href="/api/transients.txt" download>TXT</a>) ·
-      could also be transient (<a href="/api/transients.csv?also=true" download>CSV</a> · <a href="/api/transients.txt?also=true" download>TXT</a>)</div>
+    <div class="hint">To download your labeled objects, their light curves and context, see <a href="#download">Download</a> below.</div>
     <div id="err" class="err"></div>
+  </section>
+
+  <section class="card" id="download">
+    <div class="card-head"><h2>Download</h2><span class="hint">your objects by your latest label on each, from the cache, as one zip</span></div>
+    <form id="bundle" class="bundle" method="get" action="/api/bundle.zip">
+      <fieldset><legend>Classes <button type="button" class="link" data-all="#bundle-classes">all</button> · <button type="button" class="link" data-none="#bundle-classes">none</button></legend>
+        <div id="bundle-classes" class="checks"></div>
+        <label class="also"><input type="checkbox" name="also" value="true"> instead, objects with another primary label that list these as "could also be"</label>
+      </fieldset>
+      <fieldset><legend>Tables <button type="button" class="link" data-all="#bundle-tables">all</button> · <button type="button" class="link" data-none="#bundle-tables">none</button></legend>
+        <div id="bundle-tables" class="checks"></div>
+      </fieldset>
+      <fieldset><legend>Raw cached data (JSON Lines, one object per line) <button type="button" class="link" data-all="#bundle-raw">all</button> · <button type="button" class="link" data-none="#bundle-raw">none</button></legend>
+        <div id="bundle-raw" class="checks"></div>
+      </fieldset>
+      <div class="bundle-go">
+        <label>Tables as <select name="ext"><option value="csv">CSV</option><option value="txt">tab-separated TXT</option><option value="parquet">Parquet</option></select></label>
+        <button type="submit" class="primary">Download zip</button>
+        <button type="button" id="bundle-everything">Everything</button>
+        <span id="bundle-note" class="hint"></span>
+      </div>
+    </form>
   </section>
 
   <section class="card">

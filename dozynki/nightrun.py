@@ -88,8 +88,11 @@ def _run(run_id, night, scr, seed):
         lo, hi = sources.night_mjd_range(night)
         params = {"night": night, "mjd_range": [lo, hi], "run": run_id, "screen": scr, "seed": seed,
                   "unit": "object (ANTARES locus) alerting that night that passed the filter's listing rules"}
+        # someone labeled it before its newest alert: screened again on the new light curve, and if kept it goes
+        # back to their queue (screen.py), even when this filter already holds it
+        newer = db.labeled_before({loc["dia_object_id"]: loc.get("last_mjd") for loc in passed})
         db.add_many_screening([(loc["dia_object_id"], loc["locus_id"], loc["ra"], loc["dec"], SOURCE, params, loc)
-                               for loc in passed], scr["name"])
+                               for loc in passed], scr["name"], rescreen=newer)
         db.update_night_run(run_id, n_passed=len(passed), object_ids=[str(loc["dia_object_id"]) for loc in passed],
                             state="done")
         screen.start()

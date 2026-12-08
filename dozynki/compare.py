@@ -7,6 +7,8 @@ A *source* assigns at most one class to each object:
   fink:lsst:cats                 Fink's CATS broad class for the object's latest alert
   lasair:sherlock                Lasair's Sherlock contextual class
   tns                            the TNS type of the object ANTARES matched it to (tns.py), when TNS has one
+  seldon:<version>:<fit>         SELDON's top class from its <fit> (lsst, ztf, yse or all) by model <version>
+                                 (config.SELDON_VERSION); run on request or by seldon_batch.py, so only on some objects
 
 Each source keeps its own class names (ALeRCE says "SN", not "transient"), so the
 matrix need not be square. Agreement is decided after mapping both sides onto the
@@ -24,6 +26,7 @@ import json
 from collections import Counter
 
 from . import db, tns
+from .brokers import seldon
 from .evaluate import population_ids, wilson
 from .labels import CLASS_BY_KEY, CLASSES, TRANSIENT_SUBCLASSES
 
@@ -50,6 +53,10 @@ FINK_CATS_SUBCLASSES = {"SN-like": "sn_like", "Fast": "fast"}
 # so it gets no subclass; NT is a nuclear transient (could be AGN); ORPHAN and UNCLEAR map to nothing.
 SHERLOCK_CLASSES = {"SN": "transient", "NT": "transient", "CV": "transient", "AGN": "agn", "VS": "star", "BS": "star"}
 SHERLOCK_SUBCLASSES = {"NT": "nuclear", "CV": "cv_nova"}
+# SELDON's classes (ELAsTiCC's, brokers/seldon.py) are all transients: it was trained on nothing else, so it can
+# only agree with a transient label. ILOTs (intermediate-luminosity optical transients) are the fast ones.
+SELDON_SUBCLASSES = {**dict.fromkeys(["SNIa", "SNIax", "SNII", "SNIIb", "SNIIn", "SNIb/c", "SLSN", "PISN"], "sn_like"),
+                     "ILOT": "fast"}
 
 VIEWS = {
     "class": None,
@@ -89,6 +96,10 @@ def sources():
             for r in db.query("SELECT payload FROM cache WHERE kind = 'lasair'"))
     if n:
         out.append({"id": "lasair:sherlock", "label": "Lasair · Sherlock", "kind": "lasair", "n": n})
+    for version, fits in _seldon_counts().items():
+        for fit, n in fits.items():
+            out.append({"id": f"seldon:{version}:{fit}", "label": f"SELDON {version} · {seldon.SOURCES.get(fit, fit)}",
+                        "kind": "seldon", "n": n, "versions": [version]})
     matched = tns.cached()
     if matched:
         n = sum(bool(m.get("type")) for m in matched.values())
@@ -142,7 +153,37 @@ def load(source):
             out[oid] = {"cls": m.get("type") or "unclassified", "mapped": klass if klass in MAPPABLE else None,
                         "subclass": subclass, "alt": [], "p": None, "tns": m["name"]}
         return out
+    if kind == "seldon":
+        out = {}
+        for oid, fits in _seldon_fits(a).items():
+            probs = ((fits.get(b) or {}).get("result") or {}).get("classes") or {}
+            if probs:
+                top = max(probs, key=probs.get)
+                out[oid] = {"cls": top, "mapped": "transient", "subclass": SELDON_SUBCLASSES.get(top),
+                            "alt": [], "p": probs[top], "probs": probs}
+        return out
     raise ValueError(f"unknown source {source!r}")
+
+
+def _seldon_fits(version=None):
+    """{version: {object_id: {fit: ...}}}, or with version only its {object_id: {fit: ...}}. An object fitted for
+    more than one labeler (each with their own YSE PZ photometry) counts its latest fits."""
+    out = {}
+    rows = db.query("SELECT object_id, kind, payload FROM cache WHERE kind LIKE ? ORDER BY fetched_at",
+                    (f"seldon@{version}:%" if version else "seldon@%",))
+    for r in rows:
+        v = r["kind"][len("seldon@"):].split(":", 1)[0]
+        out.setdefault(v, {})[r["object_id"]] = json.loads(r["payload"]).get("fits") or {}
+    return out.get(version, {}) if version else out
+
+
+def _seldon_counts():
+    """{version: {fit: objects it gave classes for}}, fits in seldon.SOURCES' order."""
+    out = {}
+    for version, objects in sorted(_seldon_fits().items()):
+        n = Counter(fit for fits in objects.values() for fit, f in fits.items() if (f.get("result") or {}).get("classes"))
+        out[version] = {fit: n[fit] for fit in seldon.SOURCES if n[fit]}
+    return out
 
 
 def _fink_latest(payload):

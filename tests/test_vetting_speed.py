@@ -17,6 +17,7 @@ import time
 from contextlib import contextmanager
 
 import pytest
+import requests
 
 from dozynki import archival, assemble, crossmatch, db
 from dozynki.brokers import alerce, antares, babamul_client, fink, lasair, yse
@@ -225,6 +226,37 @@ def test_a_dead_catalog_host_costs_the_probe_not_the_query_timeout(monkeypatch):
     assert set(out["errors"]) == {"gaia", "simbad"} and "unreachable" in out["errors"]["gaia"]
     assert out["ned"] == [] and out["legacy_survey"] == []
     assert set(crossmatch._down) == {"gaia", "simbad"}
+
+
+def test_a_catalog_answering_404_or_missing_its_service_is_skipped_too(monkeypatch):
+    """CDS up but answering every query with a 404 (VizieR) or no TAP service (SIMBAD): skipped for DOWN_SECONDS
+    like a timeout, so later objects don't each wait for the failure. A bad query (400) is not."""
+    from pyvo.dal.exceptions import DALQueryError, DALServiceError
+
+    def http(code):
+        def fail():
+            r = requests.Response()
+            r.status_code = code
+            raise requests.HTTPError(f"{code}", response=r)
+        return fail
+
+    def raise_(e):
+        def fail():
+            raise e
+        return fail
+
+    monkeypatch.setattr(crossmatch.socket, "create_connection", lambda addr, timeout: type("C", (), {"close": lambda s: None})())
+    monkeypatch.setattr(crossmatch, "_down", {})
+    jobs = {"gaia": (http(404), ()), "ps1": (http(503), ()), "milliquas": (http(400), ()),
+            "simbad": (raise_(DALServiceError("capabilities endpoint: 404 Not Found")), ()),
+            "ned": (raise_(DALQueryError("bad ADQL")), ()), "legacy_survey": (lambda: [], ())}
+    monkeypatch.setattr(crossmatch, "_jobs", lambda ra, dec, radius: jobs)
+    out = crossmatch.run(150.0, 2.0)
+    assert set(out["errors"]) == {"gaia", "ps1", "milliquas", "simbad", "ned"}
+    assert set(crossmatch._down) == {"gaia", "ps1", "simbad"}
+    out = crossmatch.run(151.0, 2.0)
+    assert out["errors"]["gaia"].startswith("skipped: failed recently")
+    assert not out["errors"]["milliquas"].startswith("skipped")
 
 
 def test_a_cached_archival_search_doesnt_retry_a_recent_failure(stubbed, monkeypatch):

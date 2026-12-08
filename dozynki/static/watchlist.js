@@ -77,7 +77,7 @@ const COLUMNS = [
   ["flagged_at", "Flagged (UTC)", (o) => `<span class="muted">${esc(o.flagged_at.slice(0, 16).replace("T", " "))}</span>`],
 ];
 const CSV_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
-  "subclass", "confidence", "flags", "notes", "phase", "flagged_at", "tns", "tns_name", "tns_type", "tns_checked_at"];
+  "subclass", "confidence", "flags", "phase", "flagged_at", "tns", "tns_name", "tns_type", "tns_checked_at"];
 const RANGES = [["n_det", "#ndet-min", "#ndet-max"], ["last_mag", "#mag-min", "#mag-max"], ["dec", "#dec-min", "#dec-max"]];
 
 function toast(msg, ms = 3000) {
@@ -147,15 +147,17 @@ function render() {
   }
   const all = shown.length && shown.every((o) => selected.has(o.object_id));
   $("#list").innerHTML =
-    `<tr><th><input type="checkbox" id="select-all" aria-label="Select every row shown"${all ? " checked" : ""}></th>`
+    `<tr><th><input type="checkbox" id="select-all" aria-label="Select every row shown"${all ? " checked" : ""}></th><th></th>`
     + (previews ? `<th>Cutouts <span class="muted">sci · template · diff</span></th><th>Light curve</th>` : "")
     + COLUMNS.map(([key, head, , num]) => `<th class="sortable${num ? " num" : ""}${sort.key === key ? " sorted" : ""}" data-k="${key}">`
       + `${head}${sort.key === key ? (sort.dir > 0 ? " ▲" : " ▼") : ""}</th>`).join("") + `</tr>`
     + (shown.map((o) => `<tr${selected.has(o.object_id) ? ' class="sel"' : ""}>`
       + `<td><input type="checkbox" data-id="${esc(o.object_id)}" aria-label="Select ${esc(o.object_id)}"${selected.has(o.object_id) ? " checked" : ""}></td>`
+      + `<td>${o.in_queue ? `<span class="muted in-queue" title="Waiting in your vetter queue; label it without &quot;watch&quot; to take it off the watchlist">In queue</span>`
+        : `<button class="small requeue" data-id="${esc(o.object_id)}" title="Put it back in your vetter queue; it stays on the watchlist">Back to queue</button>`}</td>`
       + (previews ? `<td class="cuts">${cutouts(o)}</td><td>${sparkline(o)}</td>` : "")
       + COLUMNS.map(([, , cell, num]) => `<td${num ? ' class="num"' : ""}>${cell(o)}</td>`).join("") + `</tr>`).join("")
-      || `<tr><td></td><td colspan="${COLUMNS.length + (previews ? 2 : 0)}" class="muted">No watched objects match these filters.</td></tr>`);
+      || `<tr><td></td><td colspan="${COLUMNS.length + 1 + (previews ? 2 : 0)}" class="muted">No watched objects match these filters.</td></tr>`);
 }
 
 function onTableClick(e) {
@@ -164,11 +166,28 @@ function onTableClick(e) {
     sort = th.dataset.k === sort.key ? { key: sort.key, dir: -sort.dir } : { key: th.dataset.k, dir: 1 };
     return render();
   }
+  const back = e.target.closest("button.requeue");
+  if (back) return requeue(back);
   const box = e.target.closest("input[type=checkbox]");
   if (!box) return;
   const ids = box.id === "select-all" ? shown.map((o) => o.object_id) : [box.dataset.id];
   ids.forEach((id) => (box.checked ? selected.add(id) : selected.delete(id)));
   render();
+}
+
+// One watched object back in your vetter queue; it stays on the watchlist, marked "In queue".
+async function requeue(button) {
+  const id = button.dataset.id;
+  button.disabled = true;
+  try {
+    await api(`/api/watch/requeue/${encodeURIComponent(id)}`, { method: "POST" });
+    objects.forEach((o) => { if (o.object_id === id) o.in_queue = 1; });
+    render();
+    toast(`${id} is back in your queue.`);
+  } catch (e) {
+    button.disabled = false;
+    toast(`Couldn't put ${id} back: ${e.message}`, 6000);
+  }
 }
 
 function csvCell(v) {
@@ -179,12 +198,14 @@ function csvCell(v) {
 // TXT is tab-separated; tabs and line breaks inside a value become spaces so every row stays on one line
 const txtCell = (v) => String(v ?? "").replace(/[\t\r\n]+/g, " ");
 
-function saveTable(rows, columns, name, ext) {
+function saveTable(rows, columns, name, ext, dated = true) {
   const [cell, sep, type] = ext === "txt" ? [txtCell, "\t", "text/plain"] : [csvCell, ",", "text/csv"];
   const text = [columns.map(cell).join(sep), ...rows.map((o) => columns.map((k) => cell(o[k])).join(sep))].join("\n") + "\n";
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type }));
-  a.download = `${name}.${ext}`;
+  const d = new Date();  // today's date in the name, e.g. watchlist_20261207, as the server's downloads have
+  const day = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  a.download = `${name}${dated ? "_" + day : ""}.${ext}`;
   a.click();
   URL.revokeObjectURL(a.href);
 }
@@ -271,7 +292,7 @@ function downloadLookup(ext) {
   const rows = lookupShown();
   if (!rows.length) return toast("No rows to download.");
   const tns = { none: "_no_tns", matched: "_tns", unchecked: "_not_found" }[lookupFilter] ?? "";
-  saveTable(rows, LOOKUP_COLUMNS, `tns_check_${lookupAt.slice(0, 10)}${tns}`, ext);
+  saveTable(rows, LOOKUP_COLUMNS, `tns_check_${lookupAt.slice(0, 10).replaceAll("-", "")}${tns}`, ext, false);  // dated by the lookup
 }
 
 function segment(sel, onPick) {

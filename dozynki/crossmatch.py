@@ -217,11 +217,22 @@ def _probed(name, fn, args):
     return fn(*args)
 
 
+def _server_down(e):
+    """Whether e says the catalog's server is down or its service missing (a timeout, a dropped connection, a 404
+    or 5xx, SIMBAD's TAP service not found), not that this one query failed: such a catalog is skipped for
+    DOWN_SECONDS. CDS answered every query with a 404 for days, and each object still waited for the answer."""
+    if "Timeout" in type(e).__name__ or isinstance(e, requests.ConnectionError):
+        return True
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        return e.response.status_code == 404 or e.response.status_code >= 500
+    return type(e).__name__ == "DALServiceError"  # pyvo; not its subclass DALQueryError, a bad query
+
+
 def _run_jobs(jobs, out):
     with _down_lock:
         down = {name: until for name, until in _down.items() if until > time.time() and name in jobs}
     for name, until in down.items():
-        out["errors"][name] = f"skipped: timed out recently (retrying after {time.strftime('%H:%M', time.localtime(until))})"
+        out["errors"][name] = f"skipped: failed recently (retrying after {time.strftime('%H:%M', time.localtime(until))})"
         out[name] = None
     jobs = {name: job for name, job in jobs.items() if name not in down}
     if not jobs:
@@ -238,7 +249,7 @@ def _run_jobs(jobs, out):
         elif f.exception():
             out["errors"][name] = f"{type(f.exception()).__name__}: {f.exception()}"
             out[name] = None
-            if "Timeout" in type(f.exception()).__name__:
+            if _server_down(f.exception()):
                 with _down_lock:
                     _down[name] = time.time() + DOWN_SECONDS
         else:

@@ -1,4 +1,5 @@
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -23,6 +24,10 @@ SELDON_PYTHON = os.environ.get("SELDON_PYTHON", "")
 SELDON_WEIGHTS = os.environ.get("SELDON_WEIGHTS", "")
 SELDON_CONFIG = os.environ.get("SELDON_CONFIG", "")
 SELDON_ENABLED = bool(SELDON_PYTHON and SELDON_WEIGHTS)
+# The label SELDON's fits are stored and compared under, so another model's fits sit beside them: SELDON_VERSION,
+# else the weights' run directory and checkpoint name (no ":" or "@", which separate it in the cache's kind)
+SELDON_VERSION = re.sub(r"[:@\s]+", "_", os.environ.get("SELDON_VERSION", "")
+                        or "/".join(Path(SELDON_WEIGHTS).parts[-2:]).removesuffix(".ckpt"))
 # YSE PZ logins are each labeler's own, entered on the profile page (yse.py)
 YSE_PZ_URL = "https://ziggy.ucolick.org/yse"
 YSE_PZ_KEY = DATA_DIR / "yse.key"  # encrypts the stored YSE PZ passwords; made on first use

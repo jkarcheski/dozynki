@@ -22,6 +22,7 @@ from .brokers import alerce
 from .config import LABELER
 
 WORKERS = 8
+STALE_TOLERANCE = 1e-4  # days (about 9 s): the listing's newest alert time against the light curve's last detection
 FETCH_FOR = {"alerce_stamp_bogus": "alerce", "alerce_stamp_agn": "alerce", "nuclear": "ls_hosts", "not_nuclear": "ls_hosts"}  # fetched only for these rules
 ARCHIVAL_RULES = {"ps1_persistent", "no_brighter_than_ps1", "ztf_archival_variable"}  # fetched last, only if still kept
 _lock = threading.Lock()
@@ -47,10 +48,25 @@ def _latest_label(object_id, labeler):
     return labels[-1] if labels else {}
 
 
+def _newest_detection(ant):
+    return max((p["mjd"] for p in ant["points"] if p["kind"] == "detection"), default=None)
+
+
+def _stale(object_id, item):
+    """Whether the cached light curve ends before the newest alert the listing reported (queue.last_mjd):
+    an object labeled or screened before it alerted again, so the rules would judge it on old data."""
+    hit = db.cache_get(object_id, "antares")
+    if hit is None or item.get("last_mjd") is None:
+        return False
+    newest = _newest_detection(hit["data"])
+    return newest is None or newest < item["last_mjd"] - STALE_TOLERANCE
+
+
 def _fetch(object_id, pipeline):
-    """Cache what the pipeline's rules read; the vetter's assemble.load fetches the rest later."""
+    """Cache what the pipeline's rules read (the light curve afresh when it has grown since it was cached);
+    the vetter's assemble.load fetches the rest later."""
     item = db.get_queue_item(object_id)
-    ant = assemble._cached(object_id, "antares", lambda: assemble._fetch_antares(item))["data"]
+    ant = assemble._cached(object_id, "antares", lambda: assemble._fetch_antares(item), refresh=_stale(object_id, item))["data"]
     needs = {FETCH_FOR.get(s["rule"]) for s in pipeline}
     details.ensure(object_id, with_hosts="ls_hosts" in needs)
     if "alerce" in needs:
@@ -90,6 +106,9 @@ def _screen_one(row):
     db.save_rejections(oid, screen["version"], decisions)
     first = rejection.first_rejection(decisions)
     db.set_screened(oid, "filtered" if first else "pending", first or "kept")
+    newest = _newest_detection(raw["antares"]["data"])
+    if not first and newest is not None:
+        db.requeue_if_newer(oid, newest)  # kept, with alerts newer than someone's label: back in their queue
 
 
 def _work():

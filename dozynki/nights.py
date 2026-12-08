@@ -34,7 +34,8 @@ def nights(labeler, vetted=None):
 def night_runs(labeler, screen=None, vetted=None):
     """Whole nights run through a saved filter (nightrun.py), newest first: the night's size,
     how many passed the listing rules, and where those are now (being checked, thrown out by
-    the full check, passed but vetted before, left to vet, set aside, and held by another filter)."""
+    the full check, passed but vetted before, vetted before but back in the queue with newer alerts, left to vet,
+    set aside, and held by another filter)."""
     if vetted is None:
         vetted = {r["object_id"] for r in db.query(
             "SELECT DISTINCT object_id FROM labels WHERE COALESCE(labeler, 'anonymous') = ?", (labeler,))}
@@ -50,7 +51,8 @@ def night_runs(labeler, screen=None, vetted=None):
             if here and q["status"] in ("screening", "filtered"):
                 n[q["status"]] += 1
             elif o in vetted:
-                n["vetted"] += 1
+                # labeled before, but back in the queue: alerts newer than the label (screen.py) or put back by hand
+                n["vetted" if o in marked else "returned"] += 1
             elif not here:
                 n["elsewhere"] += 1  # an older run let another filter keep it, so this one never checked it
             elif o in marked:
@@ -59,7 +61,7 @@ def night_runs(labeler, screen=None, vetted=None):
                 n["left"] += 1
         out.append({k: r[k] for k in ("id", "night", "screen", "state", "n_night", "n_listed", "n_passed", "error",
                                       "started_at", "finished_at")}
-                   | {k: n[k] for k in ("screening", "filtered", "vetted", "left", "set_aside", "elsewhere")}
-                   | {"kept": n["vetted"] + n["left"] + n["set_aside"],
-                      "done": r["state"] == "done" and not n["screening"] and not n["left"]})
+                   | {k: n[k] for k in ("screening", "filtered", "vetted", "returned", "left", "set_aside", "elsewhere")}
+                   | {"kept": n["vetted"] + n["returned"] + n["left"] + n["set_aside"],
+                      "done": r["state"] == "done" and not n["screening"] and not n["left"] and not n["returned"]})
     return out

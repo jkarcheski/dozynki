@@ -202,6 +202,9 @@ Mind that:
   light curve: in Diff mag as 5σ limits, in Diff flux as the measured flux (open diamonds for YSE PZ).
 - YSE PZ files LSST photometry under P48/ZTF-Cam. A YSE PZ point matching an ANTARES LSST detection (same night
   to 0.001 d, same band letter, same magnitude to 0.01) is left out of the YSE PZ fit and the light curve.
+- To fit only part of a light curve (the main peak, say, leaving out early detections you don't trust), zoom the
+  plot to it and press **Fit shown range** under it: all four fits then use only the points in that MJD range,
+  the time outside it is shaded, and the range stays with the object's fits until **Fit whole light curve**.
 - Its redshift (the table's z, with its 68% range from the same draws) is inferred from the light curve alone;
   it was trained against the simulations' true redshifts, so treat it as a photometric estimate.
 - It was trained on simulated supernova-like transients only. It has no AGN, star or bogus class, so it

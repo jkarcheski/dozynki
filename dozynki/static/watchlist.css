@@ -24,3 +24,6 @@ body.previews main.home { max-width: 1700px; }
 body.previews #list td { vertical-align: middle; }
 #list svg.lc text { font-size: 10px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 #list svg.lc line.axis { stroke: var(--line); }
+
+/* "Back to queue" on each row: one line, whatever the table width */
+#list button.requeue { white-space: nowrap; }

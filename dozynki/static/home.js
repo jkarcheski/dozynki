@@ -29,11 +29,16 @@ async function init() {
   Harvest.field($("#harvest"), q.pending || 0);
   $("#blind").textContent = cfg.blind ? "blind mode on" : "blind mode off";
 
+  // "labeled" is every object you've labeled, as the leaderboard counts it; the note says where those are now.
+  const L = s.labeled;
+  const now = [[L.done, "done"], [L.watch, "watching"], [L.requeued, "back after new alerts"],
+    [L.cleared, "back, then cleared"], [L.skipped, "then skipped"]].filter(([n]) => n);
   const tiles = [
-    ["pending", q.pending], ["labeled", q.labeled], ["watching", q.watch], ["skipped", q.skipped],
-    ["changed on a later look", s.revised_after_reveal],
+    ["pending", q.pending], ["labeled", L.total, now.length > 1 ? now.map(([n, k]) => `${n} ${k}`).join(" · ") : ""],
+    ["watching", q.watch], ["skipped", q.skipped], ["changed on a later look", s.revised_after_reveal],
   ];
-  $("#tiles").innerHTML = tiles.map(([k, n]) => `<div class="tile"><b>${n || 0}</b><span>${k}</span></div>`).join("");
+  $("#tiles").innerHTML = tiles.map(([k, n, note]) => `<div class="tile"><b>${n || 0}</b><span>${k}</span>`
+    + `${note ? `<small>${esc(note)}</small>` : ""}</div>`).join("");
   if (q.pending) $("#vet-cta").textContent = `Continue labeling (${q.pending} queued) →`;
 
   // Classes in taxonomy order, colored like the sky map; latest label per object.
@@ -64,6 +69,36 @@ async function daily() {
   $("#daily").hidden = false;
 }
 daily().catch(() => {});
+
+// The download panel: checkboxes from /api/bundle/options; the form itself submits them as repeated query params.
+async function bundlePanel() {
+  const [opt, s] = await Promise.all([api("/api/bundle/options"), api("/api/stats")]);
+  const box = (name, o, n, checked) => `<label><input type="checkbox" name="${name}" value="${esc(o.key)}"${checked ? " checked" : ""}>`
+    + `${esc(o.label)}${n != null ? ` <b>${n}</b>` : ""}</label>`;
+  $("#bundle-classes").innerHTML = opt.classes.map((c) => box("classes", c, s.by_class[c.key] || 0, c.key === "transient")).join("");
+  $("#bundle-tables").innerHTML = opt.tables.map((t) => box("parts", t, null, t.key === "objects" || t.key === "lightcurves")).join("");
+  $("#bundle-raw").innerHTML = opt.raw.map((t) => box("parts", t, null, false)).join("");
+  const form = $("#bundle");
+  const all = (sel, on) => form.querySelectorAll(`${sel} input`).forEach((i) => { i.checked = on; });
+  form.querySelectorAll("[data-all]").forEach((b) => b.addEventListener("click", () => all(b.dataset.all, true)));
+  form.querySelectorAll("[data-none]").forEach((b) => b.addEventListener("click", () => all(b.dataset.none, false)));
+  $("#bundle-everything").addEventListener("click", () => {
+    ["#bundle-classes", "#bundle-tables", "#bundle-raw"].forEach((sel) => all(sel, true));
+    form.also.checked = false;
+    form.requestSubmit();
+  });
+  form.addEventListener("submit", (e) => {
+    const n = (name) => form.querySelectorAll(`input[name="${name}"]:checked`).length;
+    if (!n("classes") || !n("parts")) {
+      e.preventDefault();
+      $("#bundle-note").textContent = "Tick at least one class and one thing to include.";
+      return;
+    }
+    $("#bundle-note").textContent = "Building the zip… (a few seconds per thousand objects)";
+    setTimeout(() => { $("#bundle-note").textContent = ""; }, 8000);
+  });
+}
+bundlePanel().catch((e) => { $("#bundle-note").textContent = e.message; });
 
 init().catch((e) => {
   $("#err").textContent = e.message;

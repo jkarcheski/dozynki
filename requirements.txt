@@ -2,6 +2,7 @@ fastapi
 uvicorn
 requests
 pandas
+pyarrow  # Parquet downloads (bundle.py)
 numpy
 astropy
 astroquery

@@ -161,7 +161,7 @@ function toggleAlt(k) {
 function setHost(h) {
   form.host = h;
   renderForm();
-  if (cur) { renderField(cur.evidence); renderXmatch(cur.evidence); updateAladin(cur.evidence); }
+  if (cur) { renderField(cur.evidence); renderXmatch(cur.evidence); updateAladin(cur.evidence); refreshAbsMag(); }
 }
 
 function renderForm() {
@@ -315,6 +315,7 @@ function runText(r) {
   const pass = r.screening ? `${fmtN(r.kept)} to ${fmtN(r.kept + r.screening)}` : fmtN(r.kept);
   return `${r.night}: ${pass} of ${fmtN(r.n_night)} pass` + (r.screening ? ` · checking ${fmtN(r.screening)}` : "")
     + (r.vetted ? ` · ${fmtN(r.vetted)} already vetted` : "")
+    + (r.returned ? ` · ${fmtN(r.returned)} back with new alerts` : "")
     + ` · ${fmtN(r.left)} left to vet`
     + (r.set_aside ? ` · ${fmtN(r.set_aside)} skipped, watched or cleared` : "")
     + (r.elsewhere ? ` · ${fmtN(r.elsewhere)} never checked (held by another filter; run the night again)` : "");
@@ -858,6 +859,94 @@ function drawnKind(p) {
   return snr !== null && snr < FORCED_DET_SNR ? "forced_limit" : "forced";
 }
 
+// ---------- absolute magnitude, on the light curve's right axis ----------
+// The redshift it uses, best first: the transient's spectroscopic one (TNS, then YSE PZ), its host's spectroscopic one
+// (TNS, then Legacy Survey), and last the host's Legacy Survey photo-z, flagged as possibly unreliable. TNS and YSE PZ
+// are opinions, so they count only once revealed. The host is the one picked, else the best-ranked candidate if it's
+// within AUTO_HOST_MAX_DDLR light radii. Flat LambdaCDM (H0 70, Om 0.3); M = m - mu(z) + 2.5 log10(1+z), the
+// K-correction of a flat-in-f_nu spectrum, and no Milky Way extinction correction.
+const AUTO_HOST_MAX_DDLR = 4, H0 = 70, OMEGA_M = 0.3, C_KMS = 299792.458;
+const posZ = (v) => { const z = v === null || v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(z) && z > 0 ? z : null; };
+
+function distanceModulus(z) {
+  const n = 200, h = z / n, inv = (x) => 1 / Math.sqrt(OMEGA_M * (1 + x) ** 3 + 1 - OMEGA_M);
+  let sum = inv(0) + inv(z);
+  for (let i = 1; i < n; i++) sum += (i % 2 ? 4 : 2) * inv(i * h);
+  const dl = (1 + z) * (C_KMS / H0) * (h / 3) * sum; // Mpc
+  return 5 * Math.log10(dl) + 25;
+}
+
+// Every redshift the axis could use, best first; each photometric one says what kind it is (kind).
+function absMagCandidates() {
+  const op = cur?.revealed && cur.opinions;
+  const tns = op?.tns?.length ? op.tns[0] : null;
+  const yseZ = op?.yse?.found ? posZ(yseValue(op.yse.fields?.redshift ?? "")) : null;
+  const xm = cur?.evidence?.xmatch || {};
+  const top = (xm.host_candidates || [])[0];
+  const host = form.host?.hostless ? null : form.host?.ls_id ? form.host
+    : top && top.d_dlr != null && top.d_dlr <= AUTO_HOST_MAX_DDLR ? top : null;
+  const hostName = host && (form.host?.ls_id ? `host LS ${host.ls_id}` : `best-ranked host LS ${host.ls_id}`);
+  const s = seldonFits(), [sKey, sFit] = s ? seldonShownFit(s) : [null, null], sz = sFit?.result?.redshift;
+  const out = [];
+  if (posZ(tns?.redshift)) out.push({ key: "tns", label: "TNS", z: posZ(tns.redshift), spec: true, source: `${tns.name} spec-z (TNS)` });
+  if (yseZ) out.push({ key: "yse", label: "YSE PZ", z: yseZ, spec: true, source: "YSE PZ redshift" });
+  if (posZ(tns?.host_redshift)) out.push({ key: "tns_host", label: "TNS host", z: posZ(tns.host_redshift), spec: true, source: "host spec-z (TNS)" });
+  if (host && posZ(host.z_spec)) out.push({ key: "host_spec", label: "host spec-z", z: posZ(host.z_spec), spec: true, source: `${hostName} spec-z` });
+  if (host && posZ(host.z_phot_median)) out.push({ key: "host_phot", label: "host photo-z", kind: "photo-z", z: posZ(host.z_phot_median),
+    spec: false, source: `${hostName} photo-z`, lo: posZ(host.z_phot_l68), hi: posZ(host.z_phot_u68) });
+  if (posZ(sz?.z)) out.push({ key: "seldon", label: "SELDON", kind: "SELDON z", z: posZ(sz.z), spec: false,
+    source: `redshift SELDON infers from its ${seldonLabel(s, sKey)} fit (trained on simulated redshifts)`, lo: posZ(sz.lo), hi: posZ(sz.hi) });
+  return out;
+}
+
+let absMagChoice = { object: null, key: null };  // the redshift picked under the plot, for the object on screen
+
+function absMagRedshift() {
+  const all = absMagCandidates();
+  const picked = absMagChoice.object === cur?.evidence?.object_id && all.find((c) => c.key === absMagChoice.key);
+  return picked || all[0] || null;
+}
+
+let absMagKey = null;
+// Draw the light curve again when the redshift behind its absolute-mag axis changes (a host picked, opinions revealed).
+function refreshAbsMag() {
+  if (!cur || lcMode === "flux") return;
+  if (JSON.stringify(absMagRedshift()) !== absMagKey) renderLightcurve(cur.evidence);
+}
+
+function absMagAxis(r) {
+  const mu = distanceModulus(r.z) - 2.5 * Math.log10(1 + r.z);
+  const short = r.spec ? `abs mag (spec-z ${fmt(r.z, 3)})` : `abs mag (${r.kind} ${fmt(r.z, 2)}, unreliable)`;
+  const warn = r.spec ? undefined : { color: "#c0392b" };
+  return { mu, axis: { title: { text: short, font: warn }, tickfont: warn, overlaying: "y", side: "right",
+                       showgrid: false, zeroline: false, autorange: false } };
+}
+
+function renderAbsMagNote(r) {
+  const el = $("#lc-absmag");
+  if (!r) { el.textContent = ""; return; }
+  const all = absMagCandidates();
+  const pick = all.length > 1 ? ` <span class="seg">${all.map((c) => `<button class="small${c.key === r.key ? " on" : ""}" data-absmag="${c.key}"`
+    + ` title="${esc(c.source)}">${esc(c.label)} ${fmt(c.z, c.spec ? 3 : 2)}</button>`).join("")}</span>` : "";
+  const range = r.lo != null && r.hi != null ? ` (68%: ${fmt(r.lo, 3)}–${fmt(r.hi, 3)})` : "";
+  el.innerHTML = `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${range}, from the ${esc(r.source)}`
+    + (r.spec ? "" : ` <b style="color:#c0392b">— not spectroscopic, so it may be unreliable</b>`)
+    + `. M = m − μ(z) + 2.5 log(1+z), flat ΛCDM (H<sub>0</sub> 70, Ω<sub>m</sub> 0.3); no K-correction beyond that and no Milky Way extinction.${pick}`;
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-absmag]");
+  if (!b || !cur) return;
+  absMagChoice = { object: cur.evidence.object_id, key: b.dataset.absmag };
+  renderLightcurve(cur.evidence);
+});
+
+function syncAbsMagAxis(mu) {
+  const [a, b] = $("#lc")._fullLayout.yaxis.range;
+  const want = [a - mu, b - mu], have = $("#lc").layout.yaxis2?.range;
+  if (!have || Math.abs(have[0] - want[0]) > 1e-9 || Math.abs(have[1] - want[1]) > 1e-9) Plotly.relayout("lc", { "yaxis2.range": want });
+}
+
 function renderLightcurve(ev) {
   const groups = {};
   for (const p of ev.points) {
@@ -911,11 +1000,18 @@ function renderLightcurve(ev) {
   traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces());
   renderArchivalNote(ev.archival);
   renderSeldonNote();
-  if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; return; }
+  if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; renderAbsMagNote(null); return; }
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--ink"), line = css.getPropertyValue("--line");
+  const zr = lcMode === "flux" ? null : absMagRedshift();
+  absMagKey = JSON.stringify(zr);
+  const abs = zr && absMagAxis(zr);
+  renderAbsMagNote(zr);
+  // an empty trace on the right axis, so Plotly draws it
+  if (abs) traces.push({ x: [], y: [], yaxis: "y2", type: "scatter", mode: "markers", showlegend: false, hoverinfo: "skip" });
   const layout = {
-    margin: { l: 55, r: 10, t: 10, b: 40 },
+    margin: { l: 55, r: abs ? 60 : 10, t: 10, b: 40 },
+    ...(abs ? { yaxis2: abs.axis } : {}),
     paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
     font: { color: ink, size: 11 },
     xaxis: { range: defaultTimeRange(traces), ...timeAxisFormat(defaultTimeRange(traces)), gridcolor: line, zeroline: false },
@@ -926,11 +1022,14 @@ function renderLightcurve(ev) {
         ? { autorange: false, range: yRangeOf(traces) } : {}),
     },
     legend: { orientation: "h", y: -0.18 },
+    shapes: seldonRangeShapes(),
   };
   $("#lc").innerHTML = "";
   Plotly.newPlot("lc", traces, layout, { displaylogo: false, responsive: true });
+  if (abs) syncAbsMagAxis(abs.mu);
   // keep the "Range: (date — date)" title and tick precision in step with zooming
   $("#lc").on("plotly_relayout", (ev) => {
+    if (abs && Object.keys(ev).some((k) => k.startsWith("yaxis.") || k === "autosize")) syncAbsMagAxis(abs.mu);
     if ("xaxis.autorange" in ev) {
       // double-click reset: back to the default window, not Plotly's tight autorange
       const r = defaultTimeRange(traces);
@@ -1108,6 +1207,25 @@ function classSummary(xm) {
   return `<h3>At the alert position (≤${SAME_SOURCE_ARCSEC}″)</h3><div>${body}</div>`;
 }
 
+// The archival cone search (archival.py) on the field: its radius around the alert position, and once searched,
+// the ZTF DR objects (×) and PS1 sources (+) whose points it returned, so it's clear whose light curve that is.
+const ARCHIVAL_COLOR = "#22d3ee";
+
+function archivalOverlay(arch, scale, c) {
+  if (!arch || arch.off) return "";
+  const r = arch.radius_arcsec ?? CFG.archival_radius;
+  const what = arch.not_searched ? "not searched yet" : arch.sources ? `${arch.sources.length} source(s) matched` : "searched before sources were recorded";
+  let svg = `<circle cx="${c}" cy="${c}" r="${r * scale}" fill="none" stroke="${ARCHIVAL_COLOR}" stroke-width="1.5" stroke-dasharray="5 3" pointer-events="none"><title>archival search radius ${r}″ (${what})</title></circle>`;
+  for (const s of arch.sources || []) {
+    const [x, y] = toPx(s.d_east, s.d_north), name = ARCHIVAL[s.survey]?.name || s.survey;
+    const title = `<title>${esc(name)} ${esc(s.id)}: ${s.n} points (${esc(s.bands)}), ${fmt(s.sep, 2)}″ from the alert</title>`;
+    svg += s.survey === "ps1"
+      ? `<path d="M${x - 5} ${y}h10M${x} ${y - 5}v10" stroke="${ARCHIVAL_COLOR}" stroke-width="2">${title}</path>`
+      : `<path d="M${x - 4} ${y - 4}l8 8M${x + 4} ${y - 4}l-8 8" stroke="${ARCHIVAL_COLOR}" stroke-width="2">${title}</path>`;
+  }
+  return svg;
+}
+
 function renderField(ev) {
   const xm = ev.xmatch || {};
   const pixscale = (fieldFov / LS_SIZE).toFixed(4);
@@ -1151,6 +1269,7 @@ function renderField(ev) {
     svg += `<path d="M${x - 6} ${y}h12M${x} ${y - 6}v12" stroke="${SRC_CLASSES.star.color}" stroke-width="${g.likely_star ? 2 : 1.2}" stroke-opacity="${g.likely_star ? 1 : 0.6}"><title>Gaia G=${fmt(g.Gmag)} plxSNR=${fmt(g.plx_snr, 1)} pmSNR=${fmt(g.pm_snr, 1)}</title></path>`;
   }
   const c = FIELD_PX / 2;
+  svg += archivalOverlay(ev.archival, scale, c);
   if (xm.radius_arcsec && xm.radius_arcsec * scale < FIELD_PX * 0.7) {
     svg += `<circle cx="${c}" cy="${c}" r="${xm.radius_arcsec * scale}" fill="none" stroke="#fff" stroke-opacity=".35" stroke-dasharray="2 4"><title>crossmatch radius ${xm.radius_arcsec}″</title></circle>`;
   }
@@ -1163,6 +1282,7 @@ function renderField(ev) {
     <div><i style="border-color:#0f0"></i>alert position</div>
     <div><i style="border-color:#ffd200;background:rgba(255,210,0,.3)"></i>your host</div>
     ${Object.values(SRC_CLASSES).map((k) => `<div><i style="border-color:${k.color}"></i>${k.label}</div>`).join("")}
+    ${ev.archival && !ev.archival.off ? `<div><i style="border-color:${ARCHIVAL_COLOR};border-style:dashed"></i>archival search (× ZTF DR, + PS1 source)</div>` : ""}
     <div><i style="border-color:var(--muted);border-style:dashed"></i>dashed = uncertain</div>
     <div>○ LS (ellipse = half-light) · ◇ SIMBAD/NED/Milliquas · + Gaia (bold = sig. plx/pm)</div>`;
 }
@@ -1519,11 +1639,15 @@ function renderTnsBanner() {
   const listed = op && (op.antares?.catalogs || []).includes("tns_public_objects");
   el.hidden = !(op?.tns?.length || listed);
   if (el.hidden) return;
-  if (!op.tns?.length) { el.innerHTML = `<b>Known TNS object</b> <span class="muted">(ANTARES lists a match; couldn't read it)</span>`; return; }
+  if (!op.tns?.length) {
+    el.innerHTML = `<b>Known TNS object</b> <span class="muted">(ANTARES lists a match, but `
+      + (op.tns == null ? `didn't answer when asked for it; reopen the object to try again)` : `returned none when asked for it)`) + `</span>`;
+    return;
+  }
   el.innerHTML = `<b>Known TNS object</b> ` + op.tns.map((m) => {
     const url = `https://www.wis-tns.org/object/${encodeURIComponent(m.name.split(" ").pop())}`;
     return `<a target="_blank" href="${url}">${esc(m.name)}</a> ${m.type ? `<span class="pill">${esc(m.type)}</span>` : `<span class="muted">unclassified</span>`}`
-      + `<span class="muted">${m.sep != null ? ` ${fmt(m.sep, 1)}″` : ""}${m.discovered ? ` · discovered ${esc(String(m.discovered).slice(0, 10))}` : ""}${m.reporting_group ? ` · ${esc(m.reporting_group)}` : ""}</span>`;
+      + `<span class="muted">${m.sep != null ? ` ${fmt(m.sep, 1)}″` : ""}${m.discovered ? ` · discovered ${esc(String(m.discovered).slice(0, 10))}` : ""}${m.reporting_group ? ` · ${esc(m.reporting_group)}` : ""}${m.source === "alerce" ? ` · found by ALeRCE (ANTARES has no match)` : ""}</span>`;
   }).join(" · ");
 }
 
@@ -1536,6 +1660,7 @@ function perAlert(values) {
 function renderOpinions() {
   const el = $("#opinions");
   renderTnsBanner();
+  refreshAbsMag();
   if (!cur.revealed || !cur.opinions) {
     $("#op-state").textContent = "hidden";
     el.innerHTML = `<div class="hidden-note">Hidden until you commit a blind label. <details class="info"><summary title="More info">i</summary><div class="info-body">How its nearest labeled objects were labeled, ALeRCE probabilities, Fink classifier scores, Lasair's Sherlock context, LSST reliability / ZTF drb, ANTARES tags and catalog matches, Babamul flags and associations, YSE PZ status and classification, SELDON's classes and fitted light curve (on request).</div></details></div>`;
@@ -1665,7 +1790,7 @@ function seldonRow(s, key) {
 
 function renderSeldon(s) {
   if (s?.off) return "";
-  let html = `<h3>SELDON <span class="muted">local model</span></h3>`;
+  let html = `<h3>SELDON <span class="muted">local model${s?.version ? ` · <span title="the model version these fits were made with (SELDON_VERSION)${s.weights ? `: ${esc(s.weights)}` : ""}">${esc(s.version)}</span>` : ""}</span></h3>`;
   const note = (t) => html + `<div class="muted" style="font-size:12px">${t}</div>`;
   if (!CFG.seldon_enabled || s?.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
   if (!s?.fits) return note(`not fitted yet ${SELDON_FIT_BUTTON("Fit SELDON")}`);
@@ -1700,20 +1825,34 @@ function renderSeldonNote() {
     .map((k) => `<button data-seldon-show="${k}" class="${k === key ? "on" : ""}">${seldonLabel(s, k)}</button>`).join("");
   const hasBand = key && s.fits[key].result.curves[Object.keys(s.fits[key].result.curves)[0]]?.lo;
   el.innerHTML = key
-    ? `SELDON fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
+    ? `SELDON${s.version ? ` <span class="muted">${esc(s.version)}</span>` : ""} fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
       + `<span class="seg">${pick}</span>`
       + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${seldonBands ? " checked" : ""}> 68% band</label>`
         : ` <span class="muted">made by an older version: no uncertainty band or redshift</span> ${SELDON_FIT_BUTTON("Fit again")}`)
     : `SELDON: no fit to draw.`;
+  el.innerHTML += `<div>${seldonRangeNote(s)}</div>`;
 }
 
-async function fitSeldon() {
+// What range SELDON fitted, and buttons to fit only the range the plot shows (zoom to the main peak first, to
+// leave out points before or after it) or the whole light curve again.
+function seldonRangeNote(s) {
+  const w = s.window;
+  const range = w ? `fitted on MJD ${fmt(w[0], 1)}–${fmt(w[1], 1)} only (shaded outside)` : "fitted on the whole light curve";
+  return `<span class="muted">${range}</span> `
+    + `<button class="small" data-seldon-range title="Fit SELDON to only the points in the time range the plot shows now: zoom to the part you trust (say, the main peak) first">Fit shown range</button>`
+    + (w ? ` <button class="small" data-seldon-range="all" title="Fit SELDON to every point again">Fit whole light curve</button>` : "");
+}
+
+// window: [mjd_min, mjd_max] to fit only that range, "all" for the whole light curve, omitted for the range
+// the cached fits used
+async function fitSeldon(window) {
   if (!cur || seldonFitting) return;
   const oid = cur.evidence.object_id;
   seldonFitting = true;
   renderSeldonNote();
   try {
-    const s = await api(`/api/object/${encodeURIComponent(oid)}/seldon`, { method: "POST" });
+    const q = window ? `?window=${window === "all" ? "all" : window.map((v) => v.toFixed(3)).join(",")}` : "";
+    const s = await api(`/api/object/${encodeURIComponent(oid)}/seldon${q}`, { method: "POST" });
     if (cur?.evidence.object_id !== oid) return;  // moved on meanwhile
     cur.opinions.seldon = s;
     renderOpinions();
@@ -1734,6 +1873,12 @@ document.addEventListener("change", (e) => {
 
 document.addEventListener("click", (e) => {
   if (e.target.closest("[data-seldon-fit]")) return fitSeldon();
+  const range = e.target.closest("[data-seldon-range]");
+  if (range) {
+    if (range.dataset.seldonRange === "all") return fitSeldon("all");
+    const r = $("#lc")?.layout?.xaxis?.range;
+    if (r) return fitSeldon([Math.min(+r[0], +r[1]), Math.max(+r[0], +r[1])]);
+  }
   const show = e.target.closest("[data-seldon-show]");
   if (show && cur) {
     seldonShown = show.dataset.seldonShow;
@@ -1744,6 +1889,15 @@ document.addEventListener("click", (e) => {
 
 // The drawn SELDON fit, after the reveal (it is a model's opinion): dashed in each band, dotted past the last
 // point (its forecast). Difference flux, so in the Diff mag and Diff flux views only.
+// greys out the time outside the range SELDON was fitted on, when a fit of a range is drawn
+function seldonRangeShapes() {
+  const s = seldonFits(), w = s?.window;
+  if (!w || lcMode === "sci" || !seldonShownFit(s)[1]?.result) return [];
+  const shade = (x0, x1) => ({ type: "rect", xref: "x", yref: "paper", x0, x1, y0: 0, y1: 1, layer: "below",
+                               fillcolor: "rgba(128,128,128,0.15)", line: { width: 0 } });
+  return [shade(-1e6, w[0]), shade(w[1], 1e6)];
+}
+
 function seldonTraces() {
   const s = seldonFits();
   if (!s || lcMode === "sci") return [];
@@ -1934,6 +2088,7 @@ async function loadArchival() {
     const arch = await api(`/api/object/${encodeURIComponent(oid)}/archival`, { method: "POST" });
     if (cur?.evidence.object_id !== oid) return;  // moved on meanwhile
     cur.evidence.archival = arch;
+    renderField(cur.evidence);  // the search's sources on the field
     if (lcMode !== "sci" && arch.points.length) setLcMode("sci");  // archival points are total magnitudes
     else renderLightcurve(cur.evidence);
   } catch (e) {

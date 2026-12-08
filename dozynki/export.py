@@ -42,7 +42,8 @@ def _broker_summary(raw):
 
 
 def run():
-    labels = pd.DataFrame(db.query("SELECT * FROM labels ORDER BY id"))
+    # labelers' free-text notes stay private: never written to an export
+    labels = pd.DataFrame(db.query("SELECT * FROM labels ORDER BY id")).drop(columns="notes", errors="ignore")
     if labels.empty:
         return {"error": "no labels yet"}
     queue = pd.DataFrame(db.query("SELECT * FROM queue"))

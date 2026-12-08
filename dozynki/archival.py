@@ -48,52 +48,69 @@ def _csv(r):
     return pd.read_csv(io.StringIO(r.text)) if r.text.strip() else pd.DataFrame()
 
 
+def _sources(survey, df, id_col, ra, dec):
+    """The catalog sources the points belong to: each one's mean position as an offset from the search center
+    (arcsec east and north, as the vetter's field draws them), its point count and bands."""
+    cosd = math.cos(math.radians(dec))
+    out = []
+    for sid, g in df.groupby(id_col):
+        e, n = (g["ra"].mean() - ra) * cosd * 3600, (g["dec"].mean() - dec) * 3600
+        out.append({"survey": survey, "id": str(sid), "d_east": round(float(e), 3), "d_north": round(float(n), 3),
+                    "sep": round(float(math.hypot(e, n)), 3), "n": int(len(g)), "bands": "".join(sorted(set(g["band"])))})
+    return out
+
+
 def ztf(ra, dec):
-    """ZTF data-release detections with clean flags (catflags 0)."""
+    """ZTF data-release detections with clean flags (catflags 0), and the ZTF DR objects they belong to (one per
+    field, CCD quadrant and band, so one sky source is usually several)."""
     pos = f"CIRCLE {ra} {dec} {RADIUS_ARCSEC / 3600}"
     df = _csv(requests.get(IRSA_ZTF, params={"POS": pos, "FORMAT": "csv"}, timeout=TIMEOUT))
     if df.empty:
-        return []
-    df = df[(df["catflags"] == 0) & df["mag"].notna()]
-    return [_point("ztf_dr", m.mjd, m.filtercode[-1:], m.mag, m.magerr) for m in df.itertuples()]
+        return [], []
+    df = df[(df["catflags"] == 0) & df["mag"].notna()].assign(band=lambda d: d["filtercode"].str[-1:])
+    return ([_point("ztf_dr", m.mjd, m.band, m.mag, m.magerr) for m in df.itertuples()],
+            _sources("ztf_dr", df, "oid", ra, dec))
 
 
 def ps1(ra, dec):
     """Pan-STARRS1 DR2 single-epoch PSF detections, mostly unmasked (PS1_MIN_QF)."""
     params = {"ra": ra, "dec": dec, "radius": RADIUS_ARCSEC / 3600, "pagesize": 5000,
-              "columns": "[obsTime,filterID,psfFlux,psfFluxErr,psfQfPerfect]"}
+              "columns": "[objID,ra,dec,obsTime,filterID,psfFlux,psfFluxErr,psfQfPerfect]"}
     df = _csv(requests.get(MAST_PS1, params=params, timeout=TIMEOUT))
     if df.empty:
-        return []
-    df = df[(df["psfFlux"] > 0) & (df["psfQfPerfect"] >= PS1_MIN_QF)]
+        return [], []
+    df = df[(df["psfFlux"] > 0) & (df["psfQfPerfect"] >= PS1_MIN_QF)].assign(band=lambda d: d["filterID"].map(PS1_BANDS).fillna("?"))
     mag = -2.5 * (df["psfFlux"] / 3631).apply(math.log10)  # psfFlux is in Jy
     err = 1.0857 * df["psfFluxErr"] / df["psfFlux"]
-    return [_point("ps1", t, PS1_BANDS.get(f, "?"), m, e) for t, f, m, e in zip(df["obsTime"], df["filterID"], mag, err)]
+    return ([_point("ps1", t, b, m, e) for t, b, m, e in zip(df["obsTime"], df["band"], mag, err)],
+            _sources("ps1", df, "objID", ra, dec))
 
 
 SURVEYS = {"ztf_dr": ztf, "ps1": ps1}
 
 
 def _fetch(name, ra, dec):
-    """One survey's points; any failure skips it for DOWN_SECONDS (IRSA reports its own outages as 400s)."""
+    """One survey's points and sources; any failure skips it for DOWN_SECONDS (IRSA reports its own outages as 400s)."""
     try:
-        return SURVEYS[name](ra, dec), None
+        return *SURVEYS[name](ra, dec), None
     except Exception as e:
         with _down_lock:
             _down[name] = time.time() + DOWN_SECONDS
-        return [], f"{type(e).__name__}: {e}"
+        return [], [], f"{type(e).__name__}: {e}"
 
 
 def run(ra, dec):
-    """Both surveys at once, so the search takes as long as the slower one."""
-    out = {"points": [], "errors": {}}
+    """Both surveys at once, so the search takes as long as the slower one. radius_arcsec and the matched
+    sources (_sources) let the vetter draw the search on its field."""
+    out = {"points": [], "sources": [], "errors": {}, "radius_arcsec": RADIUS_ARCSEC}
     with _down_lock:
         names = [name for name in SURVEYS if _down.get(name, 0) <= time.time()]
     for name in SURVEYS.keys() - names:
         out["errors"][name] = "skipped: it failed a moment ago"
     with ThreadPoolExecutor(max_workers=len(SURVEYS)) as pool:
-        for name, (points, error) in zip(names, pool.map(lambda name: _fetch(name, ra, dec), names)):
+        for name, (points, sources, error) in zip(names, pool.map(lambda name: _fetch(name, ra, dec), names)):
             out["points"] += points
+            out["sources"] += sources
             if error:
                 out["errors"][name] = error
     return out
@@ -109,7 +126,8 @@ def _median(values):
 
 def summarize(data):
     """An archival search as numbers per survey and band, without the points: n, median and mean magnitude,
-    scatter (1.4826 x the median absolute deviation), median error and the first and last MJD. Already
+    scatter (1.4826 x the median absolute deviation), median error and the first and last MJD, plus the matched
+    sources and the search radius. Already
     summarized searches come back as they are."""
     if data is None or "summary" in data:
         return data
@@ -127,4 +145,6 @@ def summarize(data):
                 "median_err": _median(p.get("mag_err") for p in pts),
                 "mjd": [min(p["mjd"] for p in pts), max(p["mjd"] for p in pts)],
             }
-    return {"summary": summary, "errors": data.get("errors") or {}}
+    # the sources and radius are small and stay, so the field can still show what a labeled object's search matched
+    return {"summary": summary, "errors": data.get("errors") or {},
+            **{k: data[k] for k in ("sources", "radius_arcsec") if k in data}}

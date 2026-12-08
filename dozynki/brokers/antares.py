@@ -216,6 +216,7 @@ def tns_matches(locus_id):
         out.append({
             "name": f"{p.get('name_prefix') or 'AT'} {p.get('name') or m.get('object_name')}",
             "type": p.get("type") or None,
+            "redshift": p.get("redshift"),  # the transient's, set by TNS from a classification spectrum
             "discovered": p.get("discoverydate"),
             "reported": p.get("time_received") or p.get("creationdate"),
             "reporting_group": p.get("reporting_group"),

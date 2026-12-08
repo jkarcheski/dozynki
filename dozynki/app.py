@@ -6,20 +6,20 @@ import re
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import quote, urlparse
 
 import requests
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import __version__, accounts, assemble, compare, coverage, db, details, evaluate, export, lists, needle, neighborhood, rejection, search, similar, sky, sources, tns
 from . import nights as night_progress
-from . import config, daily, examples, nightrun, slack, switches
+from . import archival, bundle, config, daily, examples, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
 from .brokers import antares, fink, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
@@ -227,6 +227,7 @@ def get_config(request: Request):
         "data_sources_off": sorted(switches.off(_who(request))),
         "date_modes": list(DATE_MODES),
         "xmatch_radius": XMATCH_RADIUS_ARCSEC,
+        "archival_radius": archival.RADIUS_ARCSEC,
         "version": __version__,
     }
 
@@ -716,16 +717,28 @@ def object_archival(object_id: str, request: Request, refresh: bool = False):
 
 
 @app.post("/api/object/{object_id}/seldon")
-def object_seldon(object_id: str, request: Request, refresh: bool = False):
+def object_seldon(object_id: str, request: Request, refresh: bool = False, window: str | None = None):
     """SELDON's fits to the object's LSST, ZTF and YSE PZ light curves, each alone and all together, run only
-    when the vetter asks (assemble.load_seldon). Opinions, so in blind mode only after the labeler's blind label."""
+    when the vetter asks (assemble.load_seldon). Opinions, so in blind mode only after the labeler's blind label.
+    window: "mjd_min,mjd_max" to fit only that range, "all" for the whole light curve; omitted, the range the
+    cached fits used."""
+    fit_window = assemble.SELDON_KEEP_WINDOW
+    if window == "all":
+        fit_window = None
+    elif window:
+        try:
+            fit_window = [float(v) for v in window.split(",")]
+        except ValueError:
+            fit_window = []
+        if len(fit_window) != 2 or not fit_window[0] < fit_window[1]:
+            raise HTTPException(400, 'window is "mjd_min,mjd_max" or "all"')
     if not db.get_queue_item(object_id) or not db.cache_get(object_id, "antares"):
         raise HTTPException(404, "not in queue")
     if "seldon" in switches.off(_who(request)):
         raise HTTPException(409, "SELDON is switched off in your Sources")
     if _blind(request) and not _has_blind_label(object_id, _who(request)):
         raise HTTPException(403, "commit a blind label first")
-    assemble.load_seldon(object_id, _who(request), refresh)
+    assemble.load_seldon(object_id, _who(request), refresh, fit_window)
     return assemble.seldon_opinion(object_id, _who(request))
 
 
@@ -802,7 +815,8 @@ def post_label(body: Label, request: Request):
     # Any other label on an object ANTARES matched to TNS caches the match too, for the compare page's TNS source.
     found = None
     first_transient = body.klass == "transient" and not any(l["klass"] == "transient" for l in previous)  # once per object
-    if first_transient or (tns.listed(raw["antares"]["data"]) and db.cache_get(body.object_id, "tns") is None):
+    if first_transient or (tns.listed(raw["antares"]["data"])
+                           and tns.stale(db.cache_get(body.object_id, "tns"), raw["antares"]["data"])):
         try:
             matches = tns.tns_for(body.object_id, raw["antares"]["data"]["locus_id"])
         except Exception:
@@ -818,8 +832,17 @@ def watch_recheck(request: Request):
     return daily.recheck_watchlist(_who(request))
 
 
+@app.post("/api/watch/requeue/{object_id}")
+def watch_requeue(object_id: str, request: Request):
+    """Put one of your watched objects back in your queue, as a recheck does for one with new alerts. Its labels stay,
+    and so does its place on the watchlist until it is labeled again without "watch"."""
+    if not db.back_to_queue(object_id, _who(request)):
+        raise HTTPException(404, "not on your watchlist, or already in your queue")
+    return {"ok": True}
+
+
 WATCHLIST_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
-                     "subclass", "confidence", "flags", "notes", "phase", "flagged_at", "tns", "tns_name", "tns_type",
+                     "subclass", "confidence", "flags", "phase", "flagged_at", "tns", "tns_name", "tns_type",
                      "tns_checked_at"]
 
 
@@ -861,6 +884,11 @@ def watchlist(request: Request, since: str = "", previews: bool = False):
     return {"objects": [r | _preview(r["object_id"]) for r in rows] if previews else rows}
 
 
+def _dated(stem):
+    """A download's file name stem with today's date, e.g. agn_20261207, so repeated downloads don't collide."""
+    return f"{stem}_{date.today():%Y%m%d}"
+
+
 def _table_download(rows, columns, stem, ext):
     """rows as a download, built per request with nothing written to disk: CSV, or for .txt a tab-separated table
     (tabs and line breaks inside a value become spaces, so every row stays on one line)."""
@@ -870,11 +898,11 @@ def _table_download(rows, columns, stem, ext):
         media = "text/plain"
     else:
         buf = io.StringIO()
-        writer = csv.DictWriter(buf, columns)
+        writer = csv.DictWriter(buf, columns, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
         text, media = buf.getvalue(), "text/csv"
-    return Response(text, media_type=media, headers={"Content-Disposition": f'attachment; filename="{stem}.{ext}"'})
+    return Response(text, media_type=media, headers={"Content-Disposition": f'attachment; filename="{_dated(stem)}.{ext}"'})
 
 
 @app.get("/api/watchlist.{ext}")
@@ -909,7 +937,7 @@ def tns_lookup(body: TnsLookup):
 
 
 TRANSIENT_COLUMNS = ["object_id", "antares_locus", "ra", "dec", "n_det", "last_mag", "last_band", "last_mjd", "klass",
-                     "alt_classes", "subclass", "confidence", "flags", "notes", "phase", "labeled_at"]
+                     "alt_classes", "subclass", "confidence", "flags", "phase", "labeled_at"]
 
 
 @app.get("/api/transients.{ext}")
@@ -918,6 +946,50 @@ def transients_download(request: Request, ext: Literal["csv", "txt"], also: bool
     also=true, another primary label with transient as a "could also be". CSV or tab-separated text, like the watchlist's."""
     rows = _with_last_detection(db.transients(_who(request), also))
     return _table_download(rows, TRANSIENT_COLUMNS, "transients_also" if also else "transients", ext)
+
+
+def _class_key(klass):
+    if klass not in CLASS_BY_KEY:
+        raise HTTPException(404, f"no class {klass!r}; one of {', '.join(CLASS_BY_KEY)}")
+    return klass
+
+
+@app.get("/api/labeled/{klass}.{ext}")
+def labeled_download(klass: str, request: Request, ext: Literal["csv", "txt"], also: bool = False):
+    """Like the transient download, for any class: your objects whose latest label is klass (also=true: another
+    primary class with klass as a "could also be")."""
+    rows = _with_last_detection(db.labeled_as(_who(request), _class_key(klass), also))
+    return _table_download(rows, TRANSIENT_COLUMNS, f"{klass}_also" if also else klass, ext)
+
+
+@app.get("/api/labeled/{klass}/lightcurves.{ext}")
+def labeled_light_curves_download(klass: str, request: Request, ext: Literal["csv", "txt"], also: bool = False):
+    """Every light curve of the objects in labeled_download, one row per point with its object_id, from the
+    cache (archival points aside, as in the vetter)."""
+    who, klass = _who(request), _class_key(klass)
+    off = switches.off(who)
+    rows = [r for o in db.labeled_as(who, klass, also)
+            for r in bundle.light_curve(o["object_id"], assemble._gather(o["object_id"]), who, off)]
+    return _table_download(rows, bundle.LIGHT_CURVE_EXPORT_COLUMNS,
+                           f"{klass}{'_also' if also else ''}_lightcurves", ext)
+
+
+@app.get("/api/bundle/options")
+def bundle_options():
+    return bundle.options()
+
+
+@app.get("/api/bundle.zip")
+def bundle_download(request: Request, classes: list[str] = Query([]), parts: list[str] = Query([]), also: bool = False,
+                    ext: Literal["csv", "txt", "parquet"] = "csv"):
+    """Everything ticked on the home page's download panel, for your objects in the ticked classes, as one zip."""
+    try:
+        data, _ = bundle.build(_who(request), classes, parts, also, ext, at=datetime.now().astimezone())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    stem = "_".join(classes) + ("_also" if also else "") if len(classes) < len(CLASS_BY_KEY) else "all"
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{_dated("dozynki_" + _safe_name(stem))}.zip"'})
 
 
 def _daily_labeler(request):
@@ -1146,7 +1218,7 @@ def stamps_download(alert_id: str):
     if not got:
         raise HTTPException(404, "Fink has no stamps for this alert")
     return Response(_stamps_zip(got), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{sid}_stamps.zip"'})
+                    headers={"Content-Disposition": f'attachment; filename="{_dated(f"{sid}_stamps")}.zip"'})
 
 
 @app.get("/api/object/{object_id}/stamps.zip")
@@ -1165,7 +1237,7 @@ def object_stamps_download(object_id: str, request: Request):
     if missing:
         files["MISSING.txt"] = f"Fink had no FITS for {missing} of the {len(dets) * 3} stamps.\n".encode()
     return Response(_stamps_zip(files), media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{_safe_name(object_id)}_stamps.zip"'})
+                    headers={"Content-Disposition": f'attachment; filename="{_dated(_safe_name(object_id) + "_stamps")}.zip"'})
 
 
 @app.get("/api/stats")
