@@ -228,7 +228,11 @@ async function init() {
     debounce = setTimeout(run, 250);
   };
   $("#include-alt").onchange = (e) => { state.include_alt = e.target.checked; changed(); };
-  Population.mount($("#population"), state, (p) => { Object.assign(state, p); changed(); });
+  Population.mount($("#population"), state, (p) => { Object.assign(state, p); changed(); runRedshift(); });
+  for (const [sel, key] of [["#rz-ref", "rz_ref"], ["#rz-version", "rz_version"], ["#rz-fit", "rz_fit"]]) {
+    $(sel).onchange = (e) => { state[key] = e.target.value; saveState(); runRedshift(); };
+  }
+  runRedshift();
   $("#show-all-dis").onclick = () => { selected = null; if (result) { renderMatrix(); renderCell(); } };
   // the tab bar's search box: select the matrix cell the object is in, and mark it in the cell's list
   window.onFind = (hit) => {
@@ -244,3 +248,103 @@ async function init() {
 }
 
 init().catch((e) => ($("#err").textContent = e.message));
+
+
+// ---------- SELDON's redshift against a measured one (compare.redshifts) ----------
+
+let rzToken = 0;
+const pct = (m) => (m && m.value != null ? `${(100 * m.value).toFixed(0)}%` : "—");
+const pctCi = (m) => (m && m.value != null ? `${pct(m)} <span class="ci">[${(100 * m.ci95[0]).toFixed(0)}–${(100 * m.ci95[1]).toFixed(0)}%] (${m.k}/${m.n})</span>` : "—");
+const signed = (v) => (v == null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(3)}`);
+
+async function runRedshift() {
+  const token = ++rzToken;
+  const card = $("#rz-card");
+  Harvest.wait(card, "Comparing SELDON's redshifts…");
+  try {
+    const out = await api("/api/compare/redshift", {
+      version: state.rz_version || null, fit: state.rz_fit || "all", reference: state.rz_ref || "spec", ...Population.params(state),
+    });
+    if (token !== rzToken) return;
+    $("#rz-err").textContent = "";
+    renderRedshift(out);
+  } catch (e) {
+    if (token === rzToken) $("#rz-err").textContent = e.message;
+  } finally {
+    if (token === rzToken) Harvest.done(card);
+  }
+}
+
+function rzStatsRow(label, s) {
+  if (!s.n) return `<tr><td>${esc(label)}</td><td class="num">0</td><td colspan="4"></td></tr>`;
+  return `<tr><td>${esc(label)}</td><td class="num">${s.n}</td><td class="num">${signed(s.bias)}</td><td class="num">${s.nmad.toFixed(3)}</td>`
+    + `<td class="num">${pct(s.outliers)}</td><td class="num">${pct(s.in68)}</td></tr>`;
+}
+const RZ_HEAD = `<tr><th></th><th class="num">n</th><th class="num" title="median dz">bias</th><th class="num" title="robust scatter of dz">NMAD</th>`
+  + `<th class="num" title="|dz| > 0.15">outliers</th><th class="num" title="ref within SELDON's 68% range; 68% if its uncertainty were right">in 68%</th></tr>`;
+
+function renderRedshift(out) {
+  const opt = (pairs, cur) => pairs.map(([v, l]) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(l)}</option>`).join("");
+  $("#rz-ref").innerHTML = opt(Object.entries(out.references), out.reference);
+  $("#rz-version").innerHTML = opt(out.versions.map((v) => [v, v]), out.version);
+  $("#rz-fit").innerHTML = opt(Object.entries(out.fits).map(([k, l]) => [k, `${l} fit`]), out.fit);
+  const s = out.stats, ref = out.references[out.reference];
+  if (!out.version) { $("#rz-summary").innerHTML = `<span class="muted">No SELDON fits yet.</span>`; return; }
+  $("#rz-summary").innerHTML = !s.n
+    ? `<span class="muted">None of the ${out.n_fitted} objects with a SELDON ${esc(out.version)} redshift ${esc(Population.phrase(state))} has a ${esc(ref)}.</span>`
+    : `<b>${s.n}</b> of ${out.n_fitted} objects with a SELDON redshift have a ${esc(ref)} · `
+      + `bias <b>${signed(s.bias)}</b> · NMAD <b>${s.nmad.toFixed(3)}</b> · outliers (|dz| &gt; ${out.outlier}) <b>${pctCi(s.outliers)}</b> · `
+      + `${esc(ref)} inside SELDON's 68% range <b>${pctCi(s.in68)}</b> · median z: ${s.median_ref.toFixed(3)} measured, ${s.median_seldon.toFixed(3)} SELDON`;
+  $("#rz-points").innerHTML = RZ_HEAD + out.by_points.map((b) => rzStatsRow(b.label, b)).join("");
+  $("#rz-labels").innerHTML = RZ_HEAD + out.by_label.map((b) => rzStatsRow(b.label, b)).join("");
+  $("#rz-objects").innerHTML = `<tr><th>object</th><th>label</th><th>TNS</th><th class="num">measured z</th><th>from</th><th class="num">SELDON z [68%]</th><th class="num">dz</th><th class="num">points</th></tr>`
+    + out.objects.slice(0, 300).map((o) => `<tr><td><a href="/vet?object=${encodeURIComponent(o.object_id)}" target="_blank">${esc(o.object_id)}</a></td>`
+      + `<td>${esc(o.klass ?? "—")}</td><td>${o.tns_name ? `${esc(o.tns_name)} ${esc(o.tns_type ?? "")}` : ""}</td><td class="num">${o.ref.toFixed(3)}</td>`
+      + `<td>${esc(out.references[o.ref_source] || o.ref_source)}</td><td class="num">${o.z.toFixed(3)} <span class="ci">[${o.lo?.toFixed(2) ?? "—"}–${o.hi?.toFixed(2) ?? "—"}]</span></td>`
+      + `<td class="num">${signed(o.dz)}</td><td class="num">${o.n_points ?? "—"}</td></tr>`).join("")
+    + (out.objects.length > 300 ? `<tr><td colspan="8" class="hint">the 300 farthest off of ${out.objects.length}</td></tr>` : "");
+  renderRedshiftPlot(out);
+}
+
+function renderRedshiftPlot(out) {
+  const css = getComputedStyle(document.documentElement);
+  const v = (n) => css.getPropertyValue(n).trim();
+  const objs = out.objects;
+  if (!objs.length) { Plotly.purge("rz-plot"); $("#rz-plot").innerHTML = ""; $("#rz-off").textContent = ""; return; }
+  // the axes fit 97% of the redshifts, not SELDON's 68% ranges or a few far-off guesses, which would squash every
+  // point into a corner; the rest are counted under the plot (zoom out, or double-click, to see them)
+  const zs = objs.flatMap((o) => [o.ref, o.z]).sort((a, b) => a - b);
+  const top = Math.max(zs[Math.min(zs.length - 1, Math.floor(0.97 * zs.length))], 0.1) * 1.15;
+  const off = objs.filter((o) => o.ref > top || o.z > top);
+  $("#rz-off").textContent = off.length ? `${off.length} object${off.length > 1 ? "s" : ""} off the plot (SELDON z up to ${Math.max(...off.map((o) => o.z)).toFixed(2)}, measured up to ${Math.max(...off.map((o) => o.ref)).toFixed(2)}): zoom out to see ${off.length > 1 ? "them" : "it"}.` : "";
+  const far = Math.max(...zs) * 1.1;  // the guide lines run past the plot, for zooming out
+  const line = (f, dash, name) => ({ x: [0, far], y: [f(0), f(far)], mode: "lines", type: "scatter", hoverinfo: "skip", name,
+                                     line: { color: v("--muted"), width: 1, dash }, showlegend: false });
+  const traces = [line((z) => z, "solid", "equal"), line((z) => z + out.outlier * (1 + z), "dot", "+0.15"), line((z) => z - out.outlier * (1 + z), "dot", "−0.15")];
+  const groups = {};
+  for (const o of objs) (groups[o.klass ?? "unlabeled"] ||= []).push(o);
+  for (const [k, os] of Object.entries(groups)) {
+    traces.push({
+      type: "scatter", mode: "markers", name: `${k} (${os.length})`, x: os.map((o) => o.ref), y: os.map((o) => o.z),
+      customdata: os.map((o) => o.object_id),
+      error_y: { type: "data", symmetric: false, array: os.map((o) => (o.hi != null ? o.hi - o.z : 0)),
+                 arrayminus: os.map((o) => (o.lo != null ? o.z - o.lo : 0)), thickness: 1, width: 0, color: v(`--cls-${k}`) || v("--muted") },
+      text: os.map((o) => `${o.object_id}${o.tns_name ? ` · ${o.tns_name} ${o.tns_type ?? ""}` : ""}<br>measured ${o.ref.toFixed(3)} (${out.references[o.ref_source] || o.ref_source})`
+        + `<br>SELDON ${o.z.toFixed(3)} [${o.lo?.toFixed(2)}–${o.hi?.toFixed(2)}] · dz ${signed(o.dz)} · ${o.n_points ?? "?"} points`),
+      hovertemplate: "%{text}<extra></extra>",
+      marker: { color: v(`--cls-${k}`) || v("--muted"), size: objs.length > 300 ? 5 : 8, opacity: 0.8 },
+    });
+  }
+  Plotly.react("rz-plot", traces, {
+    margin: { l: 55, r: 10, t: 10, b: 45 }, paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+    font: { size: 11, color: v("--ink") }, legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 0 },
+    xaxis: { title: `measured z (${out.references[out.reference]})`, range: [0, top], gridcolor: v("--line"), zeroline: false, constrain: "domain" },
+    yaxis: { title: `SELDON ${out.version} z`, range: [0, top], gridcolor: v("--line"), zeroline: false, scaleanchor: "x", constrain: "domain" },
+    hoverlabel: { bgcolor: v("--card"), font: { color: v("--ink") } },
+  }, { displaylogo: false, responsive: true });
+  const el = $("#rz-plot");
+  if (!el._clicks) {
+    el.on("plotly_click", (ev) => { const id = ev.points[0]?.customdata; if (id) window.open(`/vet?object=${encodeURIComponent(id)}`, "_blank"); });
+    el._clicks = true;
+  }
+}

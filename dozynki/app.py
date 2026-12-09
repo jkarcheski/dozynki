@@ -1467,6 +1467,26 @@ def compare_sources(body: Comparison, request: Request):
         raise HTTPException(400, str(e))
 
 
+class RedshiftComparison(BaseModel):
+    version: str | None = None
+    fit: str = "all"
+    reference: str = "spec"
+    all_sources: bool = False
+    object_list: str | None = None
+    vetted: str | None = None
+    survey: str = "lsst"
+
+
+@app.post("/api/compare/redshift")
+def compare_redshift(body: RedshiftComparison, request: Request):
+    """SELDON's redshift against a measured one (compare.redshifts). Nothing is stored."""
+    try:
+        return compare.redshifts(body.version or None, body.fit, body.reference, body.all_sources, body.object_list,
+                                 _vetted(request, body.vetted), body.survey)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/compare/summary")
 def compare_summary(body: Comparison, request: Request):
     try:

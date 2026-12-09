@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/harvest.css">
   <link rel="stylesheet" href="/static/rejection.css">
   <link rel="stylesheet" href="/static/compare.css">
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 </head>
 <body class="lab">
 <header>
@@ -51,6 +52,34 @@
   <section class="card wide">
     <div class="card-head"><h2 id="cell-title">Disagreements</h2><span class="hint">click an ID to open it in the vetter · <button id="show-all-dis" class="small">all disagreements</button></span></div>
     <div class="tablewrap"><table id="cell"></table></div>
+  </section>
+
+  <section class="card wide" id="rz-card">
+    <div class="card-head">
+      <h2>SELDON's redshift against a measured one <details class="info"><summary title="More info">i</summary><div class="info-body">
+        SELDON infers a redshift from the light curve alone; it was trained on simulated (ELAsTiCC) supernovae and their true redshifts.
+        Here it is set against a measured one: TNS's spec-z of the transient, TNS's host redshift, or the Legacy Survey host's spec-z or photo-z
+        (the best-ranked host within 4 DLR, as the vetter picks it, not a host you picked). "spec-z" takes TNS, else TNS's host, else the LS host's spec-z.
+        Scores are in dz = (z<sub>SELDON</sub> − z<sub>ref</sub>) / (1 + z<sub>ref</sub>): bias is its median, NMAD a robust scatter (1.4826 × the median absolute
+        deviation), outliers have |dz| &gt; 0.15, and "ref in SELDON's 68%" would be about 68% if SELDON's uncertainty were right.
+        A photo-z has its own scatter, so against photo-z the scores mix both. Only objects with a SELDON fit, in the objects picked above.</div></details></h2>
+      <span class="rz-controls">
+        <span class="muted">reference</span> <select id="rz-ref" aria-label="Reference redshift"></select>
+        <span class="muted">SELDON</span> <select id="rz-version" aria-label="SELDON version"></select>
+        <select id="rz-fit" aria-label="Which SELDON fit"></select>
+      </span>
+    </div>
+    <div id="rz-summary" class="rz-summary"></div>
+    <div class="rz-row">
+      <div><div id="rz-plot" class="rz-plot"></div><div id="rz-off" class="hint"></div>
+        <div class="hint">solid: SELDON = measured · dotted: |dz| = 0.15 · bars: SELDON's 68% range · click a point to open it in the vetter</div></div>
+      <div class="rz-tables">
+        <h3>By points fitted</h3><div class="tablewrap"><table id="rz-points"></table></div>
+        <h3>By your latest label</h3><div class="tablewrap"><table id="rz-labels"></table></div>
+      </div>
+    </div>
+    <details class="rz-list"><summary>Objects, farthest off first</summary><div class="tablewrap"><table id="rz-objects"></table></div></details>
+    <div id="rz-err" class="err"></div>
   </section>
 </main>
 <div id="toast"></div>

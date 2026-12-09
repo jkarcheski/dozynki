@@ -381,6 +381,13 @@ objects are left out and counted). Nothing is stored. Code lives in `dozynki/com
   most confident broker calls first, with links into the vetter.
 - Blind vs latest for the same labeler shows how much revealing broker opinions shifted your labels.
 - Like the filter lab, only the uniform random sample is used unless the "objects" picker says otherwise (everything queued, or an object list).
+- **SELDON's redshift against a measured one** sets SELDON's inferred z (pick the version and which fit) against
+  TNS's spec-z, TNS's host redshift, the Legacy Survey host's spec-z or its photo-z ("spec-z" takes TNS, else TNS's
+  host, else the LS host). The host is the best-ranked Legacy Survey candidate within 4 DLR, as the vetter picks it.
+  Scores are in dz = (z_SELDON − z_ref)/(1 + z_ref): bias (median), NMAD, outliers (|dz| > 0.15) and how often the
+  measured z is inside SELDON's 68% range, overall, by points fitted and by your latest label, with a scatter plot
+  and the objects farthest off. TNS redshifts are cached with an object's TNS match; matches cached before
+  2026-12 lack them until the match is fetched again.
 
 ## Jobs: daily reports
 

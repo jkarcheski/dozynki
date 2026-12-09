@@ -16,3 +16,27 @@ table.cm { width: auto; }
 .cm td.tot { color: var(--muted); font-variant-numeric: tabular-nums; }
 #summary tr.clickable:hover td { background: var(--chip); }
 #cell a { color: var(--accent); }
+
+/* SELDON's redshift against a measured one */
+.rz-controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.rz-controls select { padding: 3px 6px; }
+.rz-summary { font-size: 13px; margin-bottom: 6px; }
+.rz-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1000px) { .rz-row { grid-template-columns: 1fr; } }
+.rz-plot { height: 440px; }
+.rz-tables h3 { margin: 4px 0; }
+.rz-tables td, .rz-tables th, #rz-objects td, #rz-objects th { font-size: 12px; }
+.rz-list { margin-top: 8px; }
+.rz-list summary { cursor: pointer; color: var(--muted); }
+#rz-objects a { color: var(--accent); }
+/* the class colors, as on the sky map (sky.css) */
+:root {
+  --cls-bogus: #2a78d6; --cls-sso: #eb6834; --cls-star: #1baf7a; --cls-agn: #eda100;
+  --cls-transient: #e87ba4; --cls-other: #008300; --cls-unsure: #8d8c86; --cls-none: #c9c8c2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cls-bogus: #3987e5; --cls-sso: #d95926; --cls-star: #199e70; --cls-agn: #c98500;
+    --cls-transient: #d55181; --cls-other: #008300; --cls-unsure: #7d7c76; --cls-none: #45443f;
+  }
+}

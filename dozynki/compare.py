@@ -314,3 +314,105 @@ def summary(ref, **kw):
         out.append({"id": s["id"], "label": s["label"], "n": r["n"], "accuracy": r["accuracy"],
                     "accuracy_alt": r["accuracy_alt"], "kappa": r["kappa"]})
     return out
+
+
+# ---------- SELDON's redshift against a measured one ----------
+#
+# SELDON infers a redshift from the light curve alone (trained on ELAsTiCC's simulated redshifts). Here it is set
+# against what is measured: TNS's spec-z of the transient, TNS's host redshift, the Legacy Survey host's spec-z or
+# its photo-z. The host is the best-ranked Legacy Survey candidate within HOST_MAX_DDLR (as the vetter picks it on
+# its own), not a host a labeler picked. Scores are in dz = (z_SELDON - z_ref) / (1 + z_ref), as photo-z papers
+# give them: the median (bias), the NMAD (1.4826 x median absolute deviation, robust scatter), the share with
+# |dz| > OUTLIER, and how often z_ref falls inside SELDON's own 68% range (68% if its uncertainty were right).
+
+REDSHIFT_REFS = {
+    "spec": "spec-z (TNS, else TNS host, else LS host)",
+    "tns": "TNS spec-z",
+    "tns_host": "TNS host spec-z",
+    "host_spec": "Legacy Survey host spec-z",
+    "host_phot": "Legacy Survey host photo-z",
+}
+HOST_MAX_DDLR = 4  # the vetter's AUTO_HOST_MAX_DDLR
+OUTLIER = 0.15
+POINT_BINS = ((0, 10), (10, 30), (30, 100), (100, None))
+
+
+def _pos(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return v if v > 0 else None
+
+
+def reference_redshifts(object_id):
+    """{tns, tns_host, host_spec, host_phot: z or None} from the object's cached TNS match and crossmatch."""
+    from . import crossmatch  # noqa: F401 - registers the reader that expands a cached crossmatch
+    t = db.cache_get(object_id, "tns")
+    m = tns.best(t["data"]) if t else None
+    x = db.cache_get(object_id, "xmatch")
+    hosts = ((x or {}).get("data") or {}).get("host_candidates") or []
+    host = hosts[0] if hosts and hosts[0].get("d_dlr") is not None and hosts[0]["d_dlr"] <= HOST_MAX_DDLR else None
+    return {"tns": _pos((m or {}).get("redshift")), "tns_host": _pos((m or {}).get("host_redshift")),
+            "host_spec": _pos((host or {}).get("z_spec")), "host_phot": _pos((host or {}).get("z_phot_median")),
+            "tns_name": (m or {}).get("name"), "tns_type": (m or {}).get("type")}
+
+
+def _ref(refs, reference):
+    if reference == "spec":
+        for k in ("tns", "tns_host", "host_spec"):
+            if refs[k]:
+                return refs[k], k
+        return None, None
+    return refs[reference], reference
+
+
+def redshift_stats(rows):
+    """Bias, NMAD, outlier share and 68%-coverage of rows' dz, or {"n": 0}."""
+    if not rows:
+        return {"n": 0}
+    import numpy as np
+    d = np.array([r["dz"] for r in rows])
+    inside = sum(r["lo"] is not None and r["hi"] is not None and r["lo"] <= r["ref"] <= r["hi"] for r in rows)
+    outliers = int((np.abs(d) > OUTLIER).sum())
+    out_ci, in_ci = wilson(outliers, len(rows)), wilson(inside, len(rows))
+    return {"n": len(rows), "bias": float(np.median(d)), "nmad": float(1.4826 * np.median(np.abs(d - np.median(d)))),
+            "outliers": {"value": out_ci[0], "ci95": list(out_ci[1:]), "k": outliers, "n": len(rows)},
+            "in68": {"value": in_ci[0], "ci95": list(in_ci[1:]), "k": inside, "n": len(rows)},
+            "median_ref": float(np.median([r["ref"] for r in rows])), "median_seldon": float(np.median([r["z"] for r in rows]))}
+
+
+def redshifts(version=None, fit="all", reference="spec", all_sources=False, object_list=None, vetted=None, survey="lsst"):
+    """Every fitted object with both SELDON's redshift (its <fit> fit by <version>) and a reference one, with
+    scores overall, by points fitted and by latest label."""
+    from . import config
+    from .evaluate import truth_labels
+    if reference not in REDSHIFT_REFS:
+        raise ValueError(f"reference must be one of {list(REDSHIFT_REFS)}")
+    versions = list(_seldon_counts())
+    version = version or (config.SELDON_VERSION if config.SELDON_VERSION in versions else (versions[-1] if versions else None))
+    ids = population_ids(all_sources, object_list, vetted, survey)
+    labels = truth_labels("final")
+    rows, n_fitted = [], 0
+    for oid, fits in (_seldon_fits(version) if version else {}).items():
+        res = (fits.get(fit) or {}).get("result") or {}
+        sz = res.get("redshift") or {}
+        if oid not in ids or not _pos(sz.get("z")):
+            continue
+        n_fitted += 1
+        refs = reference_redshifts(oid)
+        ref, source = _ref(refs, reference)
+        if not ref:
+            continue
+        rows.append({"object_id": oid, "z": sz["z"], "lo": sz.get("lo"), "hi": sz.get("hi"), "ref": ref, "ref_source": source,
+                     "dz": (sz["z"] - ref) / (1 + ref), "n_points": res.get("n_given"),
+                     "klass": (labels.get(oid) or {}).get("klass"), "tns_name": refs["tns_name"], "tns_type": refs["tns_type"]})
+    rows.sort(key=lambda r: -abs(r["dz"]))
+    by_points = [{"label": f"{lo}–{hi - 1} points" if hi else f"{lo}+ points",
+                  **redshift_stats([r for r in rows if r["n_points"] is not None and lo <= r["n_points"] < (hi or 10**9)])}
+                 for lo, hi in POINT_BINS]
+    by_label = [{"label": k or "unlabeled", **redshift_stats([r for r in rows if r["klass"] == k])}
+                for k in sorted({r["klass"] for r in rows}, key=lambda k: (CLASS_ORDER.index(k) if k in CLASS_ORDER else 99, k or ""))]
+    return {"version": version, "versions": versions, "fit": fit, "fits": seldon.SOURCES, "reference": reference,
+            "references": REDSHIFT_REFS, "outlier": OUTLIER, "n_fitted": n_fitted, "stats": redshift_stats(rows),
+            "by_points": by_points, "by_label": by_label, "objects": rows}
