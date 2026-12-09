@@ -299,3 +299,24 @@ def test_a_fit_can_be_limited_to_a_time_range_which_stays_until_the_whole_light_
     assert calls[4] == ["g", "r", "r", "r"]
     assert client.post(f"/api/object/{oid}/seldon?window=60400,60300").status_code == 400
     assert client.post(f"/api/object/{oid}/seldon?window=peak").status_code == 400
+
+
+def test_a_fit_is_graded_by_how_well_its_curve_goes_through_the_detections():
+    curve = {"mjd": [0.0, 10.0], "flux": [100.0, 100.0], "lo": [90.0, 90.0], "hi": [110.0, 110.0]}
+    pt = lambda mjd, flux, det=True: {"mjd": mjd, "band": "r", "flux": flux, "flux_err": 10.0, "detected": det}
+    good = seldon.fit_quality([pt(1, 105), pt(2, 95), pt(3, 112), pt(4, 0, False)], {"curves": {"r": curve}})
+    assert good["n_det"] == 3 and good["med_abs_r_det"] == 0.5 and good["within3_det"] == 1.0
+    assert good["in_band_det"] == pytest.approx(2 / 3, abs=1e-3) and good["within3"] == 0.75  # the forced point is 10σ off
+    assert seldon.fit_grade(good) == "good"
+    poor = seldon.fit_quality([pt(1, 400), pt(2, 500), pt(3, 100)], {"curves": {"r": curve}})
+    assert poor["med_abs_r_det"] == 30.0 and seldon.fit_grade(poor) == "poor"
+    assert seldon.fit_grade(seldon.fit_quality([pt(1, 140)], {"curves": {"r": curve}})) == "fair"
+    assert seldon.fit_quality([pt(1, 1)], {"curves": {"g": curve}}) is None and seldon.fit_grade(None) is None
+
+
+def test_an_old_fit_whose_reduced_field_is_empty_is_not_stale(monkeypatch):
+    pts = [{"mjd": 1.0, "band": "r", "flux": 1.0, "flux_err": 1.0, "detected": True}]
+    fit = {"input": seldon.signature(pts), "result": {"n_given": 1, "reduced": None, "curves": {"r": {"lo": [], "mjd": []}}}}
+    assert not assemble._seldon_outdated(fit, pts)
+    fit["result"]["reduced"] = "nightly means"
+    assert assemble._seldon_outdated(fit, pts)

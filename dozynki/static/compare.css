@@ -40,3 +40,4 @@ table.cm { width: auto; }
     --cls-transient: #d55181; --cls-other: #008300; --cls-unsure: #7d7c76; --cls-none: #45443f;
   }
 }
+.pill.bad { background: color-mix(in srgb, #c0392b 30%, transparent); }

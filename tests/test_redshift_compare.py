@@ -40,3 +40,19 @@ def test_spec_z_prefers_tns_then_the_host_and_photo_z_is_its_own_reference():
 def test_an_unknown_reference_is_refused():
     with pytest.raises(ValueError):
         compare.redshifts("vZ", reference="guess")
+
+
+def test_fits_can_be_kept_by_grade_and_are_scored_by_grade():
+    from dozynki import db
+    for i, (med, z) in enumerate(((1.0, 0.11), (8.0, 0.9))):
+        oid = f"190000000000000010{i}"
+        _object(oid, z, z - 0.05, z + 0.05, tns_z=0.10, version="vG")
+        hit = db.cache_get(oid, "seldon@vG:tester")["data"]
+        hit["fits"]["all"]["quality"] = {"med_abs_r_det": med, "n_det": 5}
+        db.cache_put(oid, "seldon@vG:tester", hit)
+    out = compare.redshifts("vG", reference="tns", all_sources=True)
+    assert {b["label"]: b["n"] for b in out["by_grade"]} == {"good": 1, "fair": 0, "poor": 1, "not graded": 0}
+    assert [o["grade"] for o in out["objects"]] == ["poor", "good"]
+    good = compare.redshifts("vG", reference="tns", all_sources=True, grade="good")
+    assert [o["object_id"][-1] for o in good["objects"]] == ["0"] and good["stats"]["outliers"]["k"] == 0
+    assert good["by_grade"][2]["n"] == 1  # the table still shows every grade

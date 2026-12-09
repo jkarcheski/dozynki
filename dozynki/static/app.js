@@ -1819,16 +1819,26 @@ function seldonRow(s, key) {
   const f = s.fits[key], r = f?.result, label = seldonLabel(s, key);
   const shown = seldonShownFit(s)[0] === key;
   const cell = (t) => `<tr${shown ? ' class="on"' : ""}><th>${label}</th>${t}</tr>`;
-  if (!f) return cell(`<td colspan="5" class="muted">not fitted</td>`);
-  if (f.errors?.model) return cell(`<td colspan="5" class="muted">${esc(f.errors.model).slice(0, 160)}</td>`);
-  if (!r) return cell(`<td colspan="5" class="muted">${esc(f.errors?.points || "no photometry")}</td>`);
-  if (r.no_points) return cell(`<td colspan="5" class="muted">no points in a band it has a filter for</td>`);
+  if (!f) return cell(`<td colspan="7" class="muted">not fitted</td>`);
+  if (f.errors?.model) return cell(`<td colspan="7" class="muted">${esc(f.errors.model).slice(0, 160)}</td>`);
+  if (!r) return cell(`<td colspan="7" class="muted">${esc(f.errors?.points || "no photometry")}</td>`);
+  if (r.no_points) return cell(`<td colspan="7" class="muted">no points in a band it has a filter for</td>`);
   const [[c1, p1], [c2, p2] = ["", 0]] = Object.entries(r.classes).sort((a, b) => b[1] - a[1]);
   const given = r.n_given ?? r.n_points, nd = r.n_nondetections ?? 0;
   const pts = `${given}${nd ? ` <span class="muted" title="of them non-detections (forced photometry), which SELDON is given as measured fluxes">(${nd} non-det)</span>` : ""}`;
   const z = r.redshift ? `${fmt(r.redshift.z, 2)}` : "—";
   return cell(`<td>${pts}</td><td><b>${esc(c1)}</b> ${fmt(p1, 2)}</td><td>${esc(c2)} ${fmt(p2, 2)}</td>`
-    + `<td>${z}</td><td>${fmt(r.chi2_per_point, 1)}</td><td><button class="small" data-seldon-show="${key}"${shown ? " disabled" : ""}>${shown ? "drawn" : "draw"}</button>${f.stale ? ' <span class="pill warn" title="its light curve has new points since this fit, or it was made by an older version (no uncertainty band or redshift, or not every point)">stale</span>' : ""}</td>`);
+    + `<td>${z}</td><td>${fmt(r.chi2_per_point, 1)}</td><td>${seldonGrade(f)}</td><td><button class="small" data-seldon-show="${key}"${shown ? " disabled" : ""}>${shown ? "drawn" : "draw"}</button>${f.stale ? ' <span class="pill warn" title="its light curve has new points since this fit, or it was made by an older version (no uncertainty band or redshift, or not every point)">stale</span>' : ""}</td>`);
+}
+
+// a fit's grade (assemble._seldon_opinion, seldon.fit_grade), with the numbers behind it on hover
+function seldonGrade(f) {
+  const q = f?.quality, g = f?.grade;
+  if (!g) return `<span class="muted" title="not graded: no detections in bands it fits, or its light curve has grown since">—</span>`;
+  const pct = (v) => (v == null ? "—" : `${Math.round(100 * v)}%`);
+  const tip = `detections: median |residual| ${fmt(q.med_abs_r_det, 1)}σ, ${pct(q.within3_det)} within 3σ, ${pct(q.in_band_det)} inside its 68% band (${q.n_det} detections)`;
+  const style = g === "poor" ? ' style="background:color-mix(in srgb, #c0392b 30%, transparent)"' : "";
+  return `<span class="pill${g === "fair" ? " warn" : ""}"${style} title="${esc(tip)}">${g}</span>`;
 }
 
 function renderSeldon(s) {
@@ -1838,7 +1848,7 @@ function renderSeldon(s) {
   if (!CFG.seldon_enabled || s?.enabled === false) return note("not configured (set SELDON_PYTHON and SELDON_WEIGHTS in .env)");
   if (!s?.fits) return note(`not fitted yet ${SELDON_FIT_BUTTON("Fit SELDON")}`);
   const stale = Object.values(s.fits).some((f) => f.stale || f.errors?.model);
-  html += `<table class="seldon-fits" style="font-size:12px"><tr><th></th><th>points</th><th>best</th><th>next</th><th title="the redshift SELDON infers (trained on simulated redshifts; photometric, so rough)">z</th><th title="fit chi-squared per point, in the points' own errors, over all the points given">χ²/pt</th><th></th></tr>`
+  html += `<table class="seldon-fits" style="font-size:12px"><tr><th></th><th>points</th><th>best</th><th>next</th><th title="the redshift SELDON infers (trained on simulated redshifts; photometric, so rough)">z</th><th title="fit chi-squared per point, in the points' own errors, over all the points given">χ²/pt</th><th title="how well the curve goes through the detections: good if their median |residual| is within 2σ, fair within 5σ, else poor (hover for the numbers). A poor fit's classes and redshift say little.">fit</th><th></th></tr>`
     + SELDON_SOURCES.map((k) => seldonRow(s, k)).join("") + `</table>`;
   if (stale) html += `<div style="font-size:12px">${SELDON_FIT_BUTTON("Fit again")} <span class="muted">(only the stale or failed ones)</span></div>`;
   const [key, f] = seldonShownFit(s);
@@ -1869,7 +1879,7 @@ function renderSeldonNote() {
   const hasBand = key && s.fits[key].result.curves[Object.keys(s.fits[key].result.curves)[0]]?.lo;
   if (key && !fitsDrawn.seldon) { el.innerHTML = `SELDON fit hidden <button class="small" data-draw-fit="seldon">Draw it</button>`; return; }
   el.innerHTML = key
-    ? `SELDON${s.version ? ` <span class="muted">${esc(s.version)}</span>` : ""} fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
+    ? `SELDON${s.version ? ` <span class="muted">${esc(s.version)}</span>` : ""} fit ${seldonGrade(s.fits[key])}: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
       + `<span class="seg">${pick}</span>`
       + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${fitsDrawn.seldonBand ? " checked" : ""}> 68% band</label>`
         : ` <span class="muted">made by an older version: no uncertainty band or redshift</span> ${SELDON_FIT_BUTTON("Fit again")}`)

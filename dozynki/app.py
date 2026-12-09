@@ -1471,6 +1471,7 @@ class RedshiftComparison(BaseModel):
     version: str | None = None
     fit: str = "all"
     reference: str = "spec"
+    grade: str = "any"
     all_sources: bool = False
     object_list: str | None = None
     vetted: str | None = None
@@ -1482,7 +1483,7 @@ def compare_redshift(body: RedshiftComparison, request: Request):
     """SELDON's redshift against a measured one (compare.redshifts). Nothing is stored."""
     try:
         return compare.redshifts(body.version or None, body.fit, body.reference, body.all_sources, body.object_list,
-                                 _vetted(request, body.vetted), body.survey)
+                                 _vetted(request, body.vetted), body.survey, body.grade)
     except ValueError as e:
         raise HTTPException(400, str(e))
 

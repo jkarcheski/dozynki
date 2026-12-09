@@ -386,7 +386,10 @@ objects are left out and counted). Nothing is stored. Code lives in `dozynki/com
   host, else the LS host). The host is the best-ranked Legacy Survey candidate within 4 DLR, as the vetter picks it.
   Scores are in dz = (z_SELDON − z_ref)/(1 + z_ref): bias (median), NMAD, outliers (|dz| > 0.15) and how often the
   measured z is inside SELDON's 68% range, overall, by points fitted and by your latest label, with a scatter plot
-  and the objects farthest off. TNS redshifts are cached with an object's TNS match; matches cached before
+  and the objects farthest off. Each fit is graded by how well its curve goes through the detections it was given
+  (median |residual| in their own errors: good ≤ 2σ, fair ≤ 5σ, else poor; `seldon.fit_quality`), scored by grade,
+  and the "fits" picker keeps only good (or good and fair) ones. The vetter's SELDON panel shows the same grade.
+  `assemble.grade_seldon_fits()` grades fits made before grading existed. TNS redshifts are cached with an object's TNS match; matches cached before
   2026-12 lack them until the match is fetched again.
 
 ## Jobs: daily reports

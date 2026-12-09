@@ -335,6 +335,9 @@ REDSHIFT_REFS = {
 HOST_MAX_DDLR = 4  # the vetter's AUTO_HOST_MAX_DDLR
 OUTLIER = 0.15
 POINT_BINS = ((0, 10), (10, 30), (30, 100), (100, None))
+#: which fits to keep, by seldon.fit_grade: a redshift from a curve that misses the data says little
+GRADE_FILTERS = {"any": None, "good_fair": {"good", "fair"}, "good": {"good"}}
+GRADES = ("good", "fair", "poor", None)
 
 
 def _pos(v):
@@ -382,13 +385,18 @@ def redshift_stats(rows):
             "median_ref": float(np.median([r["ref"] for r in rows])), "median_seldon": float(np.median([r["z"] for r in rows]))}
 
 
-def redshifts(version=None, fit="all", reference="spec", all_sources=False, object_list=None, vetted=None, survey="lsst"):
+def redshifts(version=None, fit="all", reference="spec", all_sources=False, object_list=None, vetted=None, survey="lsst",
+              grade="any"):
     """Every fitted object with both SELDON's redshift (its <fit> fit by <version>) and a reference one, with
-    scores overall, by points fitted and by latest label."""
+    scores overall, by fit grade, by points fitted and by latest label. grade keeps only fits graded so
+    (GRADE_FILTERS; seldon.fit_grade: how well the fitted curve goes through the detections); the by-grade
+    table always shows every grade."""
     from . import config
     from .evaluate import truth_labels
     if reference not in REDSHIFT_REFS:
         raise ValueError(f"reference must be one of {list(REDSHIFT_REFS)}")
+    if grade not in GRADE_FILTERS:
+        raise ValueError(f"grade must be one of {list(GRADE_FILTERS)}")
     versions = list(_seldon_counts())
     version = version or (config.SELDON_VERSION if config.SELDON_VERSION in versions else (versions[-1] if versions else None))
     ids = population_ids(all_sources, object_list, vetted, survey)
@@ -404,10 +412,16 @@ def redshifts(version=None, fit="all", reference="spec", all_sources=False, obje
         ref, source = _ref(refs, reference)
         if not ref:
             continue
+        quality = (fits.get(fit) or {}).get("quality")
         rows.append({"object_id": oid, "z": sz["z"], "lo": sz.get("lo"), "hi": sz.get("hi"), "ref": ref, "ref_source": source,
-                     "dz": (sz["z"] - ref) / (1 + ref), "n_points": res.get("n_given"),
+                     "dz": (sz["z"] - ref) / (1 + ref), "n_points": res.get("n_given"), "chi2": res.get("chi2_per_point"),
+                     "quality": quality, "grade": seldon.fit_grade(quality),
                      "klass": (labels.get(oid) or {}).get("klass"), "tns_name": refs["tns_name"], "tns_type": refs["tns_type"]})
     rows.sort(key=lambda r: -abs(r["dz"]))
+    by_grade = [{"label": g or "not graded", "grade": g, **redshift_stats([r for r in rows if r["grade"] == g])} for g in GRADES]
+    keep = GRADE_FILTERS[grade]
+    if keep:
+        rows = [r for r in rows if r["grade"] in keep]
     by_points = [{"label": f"{lo}–{hi - 1} points" if hi else f"{lo}+ points",
                   **redshift_stats([r for r in rows if r["n_points"] is not None and lo <= r["n_points"] < (hi or 10**9)])}
                  for lo, hi in POINT_BINS]
@@ -415,4 +429,5 @@ def redshifts(version=None, fit="all", reference="spec", all_sources=False, obje
                 for k in sorted({r["klass"] for r in rows}, key=lambda k: (CLASS_ORDER.index(k) if k in CLASS_ORDER else 99, k or ""))]
     return {"version": version, "versions": versions, "fit": fit, "fits": seldon.SOURCES, "reference": reference,
             "references": REDSHIFT_REFS, "outlier": OUTLIER, "n_fitted": n_fitted, "stats": redshift_stats(rows),
-            "by_points": by_points, "by_label": by_label, "objects": rows}
+            "grade": grade, "grade_filters": list(GRADE_FILTERS), "grade_cuts": {"good": seldon.GOOD_MED_R, "poor": seldon.POOR_MED_R},
+            "by_grade": by_grade, "by_points": by_points, "by_label": by_label, "objects": rows}

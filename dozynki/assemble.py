@@ -300,7 +300,7 @@ def _seldon_outdated(fit, points):
     result = fit.get("result") or {}
     curves = result.get("curves") or {}
     return (fit.get("input") != seldon.signature(points)
-            or bool(curves) and ("n_given" not in result or "reduced" in result
+            or bool(curves) and ("n_given" not in result or result.get("reduced")  # "reduced": null was every point
                                  or any("lo" not in c for c in curves.values())))
 
 
@@ -318,9 +318,40 @@ def _seldon_opinion(raw):
     if not data or data.get("off") or not data.get("enabled"):
         return data
     curves = _seldon_curves(raw, data.get("window"))
+
+    def shown(source, fit):
+        points = curves.get(source, [])
+        stale = _seldon_outdated(fit, points)
+        quality = fit.get("quality")
+        if quality is None and not stale and (fit.get("result") or {}).get("curves"):
+            quality = seldon.fit_quality(points, fit["result"])  # a fit made before fits were graded
+        return fit | {"stale": stale, "quality": quality, "grade": seldon.fit_grade(quality)}
+
     return data | {"sources": seldon.SOURCES,
-                   "fits": {source: fit | {"stale": _seldon_outdated(fit, curves.get(source, []))}
-                            for source, fit in (data.get("fits") or {}).items()}}
+                   "fits": {source: shown(source, fit) for source, fit in (data.get("fits") or {}).items()}}
+
+
+def grade_seldon_fits():
+    """Add fit_quality to every cached SELDON fit made before fits were graded, from the points it was given (the
+    labeler's light curve as cached now, if it hasn't grown since; a fit whose light curve has is left to be
+    refitted). Returns how many fits were graded."""
+    n = 0
+    for r in db.query("SELECT object_id, kind FROM cache WHERE kind LIKE 'seldon@%'"):
+        hit = db.cache_get(r["object_id"], r["kind"])
+        data = hit["data"]
+        fits = data.get("fits") or {}
+        todo = [k for k, f in fits.items() if "quality" not in f and (f.get("result") or {}).get("curves")]
+        if not todo:
+            continue
+        labeler = r["kind"].split(":", 1)[1]
+        curves = _seldon_curves(_seldon_raw(r["object_id"], labeler), data.get("window"))
+        for k in todo:
+            points = curves.get(k, [])
+            if not _seldon_outdated(fits[k], points):
+                fits[k]["quality"] = seldon.fit_quality(points, fits[k]["result"])
+                n += 1
+        db.cache_rewrite(r["object_id"], r["kind"], data)
+    return n
 
 
 def seldon_opinion(object_id, labeler):

@@ -229,7 +229,7 @@ async function init() {
   };
   $("#include-alt").onchange = (e) => { state.include_alt = e.target.checked; changed(); };
   Population.mount($("#population"), state, (p) => { Object.assign(state, p); changed(); runRedshift(); });
-  for (const [sel, key] of [["#rz-ref", "rz_ref"], ["#rz-version", "rz_version"], ["#rz-fit", "rz_fit"]]) {
+  for (const [sel, key] of [["#rz-ref", "rz_ref"], ["#rz-version", "rz_version"], ["#rz-fit", "rz_fit"], ["#rz-grade", "rz_grade"]]) {
     $(sel).onchange = (e) => { state[key] = e.target.value; saveState(); runRedshift(); };
   }
   runRedshift();
@@ -263,7 +263,8 @@ async function runRedshift() {
   Harvest.wait(card, "Comparing SELDON's redshifts…");
   try {
     const out = await api("/api/compare/redshift", {
-      version: state.rz_version || null, fit: state.rz_fit || "all", reference: state.rz_ref || "spec", ...Population.params(state),
+      version: state.rz_version || null, fit: state.rz_fit || "all", reference: state.rz_ref || "spec", grade: state.rz_grade || "any",
+      ...Population.params(state),
     });
     if (token !== rzToken) return;
     $("#rz-err").textContent = "";
@@ -288,23 +289,39 @@ function renderRedshift(out) {
   $("#rz-ref").innerHTML = opt(Object.entries(out.references), out.reference);
   $("#rz-version").innerHTML = opt(out.versions.map((v) => [v, v]), out.version);
   $("#rz-fit").innerHTML = opt(Object.entries(out.fits).map(([k, l]) => [k, `${l} fit`]), out.fit);
+  $("#rz-grade").innerHTML = opt([["any", "any"], ["good_fair", "good or fair"], ["good", "good only"]], out.grade);
+  const cuts = out.grade_cuts;
+  $("#rz-grade-note").textContent = `(detections' median |r|: good ≤ ${cuts.good}, fair ≤ ${cuts.poor}, poor above; every grade, whatever "fits" keeps)`;
+  $("#rz-grades").innerHTML = RZ_HEAD + out.by_grade.map((b) => rzStatsRow(b.label, b)).join("");
   const s = out.stats, ref = out.references[out.reference];
   if (!out.version) { $("#rz-summary").innerHTML = `<span class="muted">No SELDON fits yet.</span>`; return; }
   $("#rz-summary").innerHTML = !s.n
-    ? `<span class="muted">None of the ${out.n_fitted} objects with a SELDON ${esc(out.version)} redshift ${esc(Population.phrase(state))} has a ${esc(ref)}.</span>`
-    : `<b>${s.n}</b> of ${out.n_fitted} objects with a SELDON redshift have a ${esc(ref)} · `
+    ? `<span class="muted">None of the ${out.n_fitted} objects with a SELDON ${esc(out.version)} redshift ${esc(Population.phrase(state))} has a ${esc(ref)}${out.grade !== "any" ? " and a fit that grade" : ""}.</span>`
+    : `<b>${s.n}</b> of ${out.n_fitted} objects with a SELDON redshift have a ${esc(ref)}${out.grade !== "any" ? ` and a ${out.grade === "good" ? "good" : "good or fair"} fit` : ""} · `
       + `bias <b>${signed(s.bias)}</b> · NMAD <b>${s.nmad.toFixed(3)}</b> · outliers (|dz| &gt; ${out.outlier}) <b>${pctCi(s.outliers)}</b> · `
       + `${esc(ref)} inside SELDON's 68% range <b>${pctCi(s.in68)}</b> · median z: ${s.median_ref.toFixed(3)} measured, ${s.median_seldon.toFixed(3)} SELDON`;
   $("#rz-points").innerHTML = RZ_HEAD + out.by_points.map((b) => rzStatsRow(b.label, b)).join("");
   $("#rz-labels").innerHTML = RZ_HEAD + out.by_label.map((b) => rzStatsRow(b.label, b)).join("");
-  $("#rz-objects").innerHTML = `<tr><th>object</th><th>label</th><th>TNS</th><th class="num">measured z</th><th>from</th><th class="num">SELDON z [68%]</th><th class="num">dz</th><th class="num">points</th></tr>`
+  $("#rz-objects").innerHTML = `<tr><th>object</th><th>label</th><th>TNS</th><th class="num">measured z</th><th>from</th><th class="num">SELDON z [68%]</th><th class="num">dz</th><th class="num">points</th>`
+    + `<th>fit</th><th class="num" title="median |residual| of the detections, in their own errors">med |r|</th><th class="num" title="detections within 3σ of the curve">≤3σ</th>`
+    + `<th class="num" title="detections inside SELDON's 68% band">in band</th><th class="num" title="chi-squared per point, over every point given">χ²/pt</th></tr>`
     + out.objects.slice(0, 300).map((o) => `<tr><td><a href="/vet?object=${encodeURIComponent(o.object_id)}" target="_blank">${esc(o.object_id)}</a></td>`
       + `<td>${esc(o.klass ?? "—")}</td><td>${o.tns_name ? `${esc(o.tns_name)} ${esc(o.tns_type ?? "")}` : ""}</td><td class="num">${o.ref.toFixed(3)}</td>`
       + `<td>${esc(out.references[o.ref_source] || o.ref_source)}</td><td class="num">${o.z.toFixed(3)} <span class="ci">[${o.lo?.toFixed(2) ?? "—"}–${o.hi?.toFixed(2) ?? "—"}]</span></td>`
-      + `<td class="num">${signed(o.dz)}</td><td class="num">${o.n_points ?? "—"}</td></tr>`).join("")
-    + (out.objects.length > 300 ? `<tr><td colspan="8" class="hint">the 300 farthest off of ${out.objects.length}</td></tr>` : "");
+      + `<td class="num">${signed(o.dz)}</td><td class="num">${o.n_points ?? "—"}</td>${rzFitCells(o)}</tr>`).join("")
+    + (out.objects.length > 300 ? `<tr><td colspan="13" class="hint">the 300 farthest off of ${out.objects.length}</td></tr>` : "");
   renderRedshiftPlot(out);
 }
+
+const GRADE_PILL = { good: "", fair: "warn", poor: "bad" };
+const rzPill = (g) => (g ? `<span class="pill ${GRADE_PILL[g]}">${g}</span>` : `<span class="muted" title="its light curve has grown since the fit">—</span>`);
+const share = (v) => (v == null ? "—" : `${Math.round(100 * v)}%`);
+function rzFitCells(o) {
+  const q = o.quality || {};
+  return `<td>${rzPill(o.grade)}</td><td class="num">${q.med_abs_r_det != null ? q.med_abs_r_det.toFixed(1) : "—"}</td>`
+    + `<td class="num">${share(q.within3_det)}</td><td class="num">${share(q.in_band_det)}</td><td class="num">${o.chi2 != null ? fmtBig(o.chi2) : "—"}</td>`;
+}
+const fmtBig = (v) => (v >= 1000 ? v.toExponential(1) : v >= 10 ? v.toFixed(0) : v.toFixed(1));
 
 function renderRedshiftPlot(out) {
   const css = getComputedStyle(document.documentElement);
@@ -322,7 +339,8 @@ function renderRedshiftPlot(out) {
                                      line: { color: v("--muted"), width: 1, dash }, showlegend: false });
   const traces = [line((z) => z, "solid", "equal"), line((z) => z + out.outlier * (1 + z), "dot", "+0.15"), line((z) => z - out.outlier * (1 + z), "dot", "−0.15")];
   const groups = {};
-  for (const o of objs) (groups[o.klass ?? "unlabeled"] ||= []).push(o);
+  // poor fits last in each group: Plotly's legend shows the first point's symbol
+  for (const o of [...objs].sort((a, b) => (a.grade === "poor") - (b.grade === "poor"))) (groups[o.klass ?? "unlabeled"] ||= []).push(o);
   for (const [k, os] of Object.entries(groups)) {
     traces.push({
       type: "scatter", mode: "markers", name: `${k} (${os.length})`, x: os.map((o) => o.ref), y: os.map((o) => o.z),
@@ -330,9 +348,11 @@ function renderRedshiftPlot(out) {
       error_y: { type: "data", symmetric: false, array: os.map((o) => (o.hi != null ? o.hi - o.z : 0)),
                  arrayminus: os.map((o) => (o.lo != null ? o.z - o.lo : 0)), thickness: 1, width: 0, color: v(`--cls-${k}`) || v("--muted") },
       text: os.map((o) => `${o.object_id}${o.tns_name ? ` · ${o.tns_name} ${o.tns_type ?? ""}` : ""}<br>measured ${o.ref.toFixed(3)} (${out.references[o.ref_source] || o.ref_source})`
-        + `<br>SELDON ${o.z.toFixed(3)} [${o.lo?.toFixed(2)}–${o.hi?.toFixed(2)}] · dz ${signed(o.dz)} · ${o.n_points ?? "?"} points`),
+        + `<br>SELDON ${o.z.toFixed(3)} [${o.lo?.toFixed(2)}–${o.hi?.toFixed(2)}] · dz ${signed(o.dz)} · ${o.n_points ?? "?"} points`
+        + `<br>fit ${o.grade ?? "not graded"}${o.quality ? `: detections' median |r| ${o.quality.med_abs_r_det?.toFixed(1)}, ${share(o.quality.within3_det)} within 3σ, ${share(o.quality.in_band_det)} in its 68% band` : ""}`),
       hovertemplate: "%{text}<extra></extra>",
-      marker: { color: v(`--cls-${k}`) || v("--muted"), size: objs.length > 300 ? 5 : 8, opacity: 0.8 },
+      marker: { color: v(`--cls-${k}`) || v("--muted"), size: objs.length > 300 ? 5 : 8, opacity: 0.8,
+                symbol: os.map((o) => (o.grade === "poor" ? "circle-open" : "circle")), line: { width: 1.5, color: v(`--cls-${k}`) || v("--muted") } },
     });
   }
   Plotly.react("rz-plot", traces, {

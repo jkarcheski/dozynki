@@ -241,6 +241,8 @@ def fit(points):
         out["result"] = _worker.run({"points": points, "forecast_days": FORECAST_DAYS})
     except Exception as e:
         out["errors"]["model"] = str(e)
+    if out["result"] and out["result"].get("curves"):
+        out["quality"] = fit_quality(points, out["result"])
     return out
 
 
@@ -262,3 +264,55 @@ def fetch_filters(folder=FILTER_DIR):
 
 if __name__ == "__main__":
     fetch_filters()
+
+
+def fit_quality(points, result):
+    """How well a fit's curve goes through the points it was given, from its own output: each point's residual in
+    its own errors, r = (flux - curve) / flux_err, and whether it lies in the fit's 68% predictive band.
+
+    {n, n_det, chi2_det (mean r^2 over detections), med_abs_r_det (median |r|, robust to a few bad points),
+    within3_det (share of detections with |r| < 3), in_band_det (share inside the 68% band; about 68% if the band
+    were right), within3 (all points, non-detections included)}. Detections carry the transient, so they decide;
+    the many forced points around it are mostly near zero and easy to fit. None if nothing to measure."""
+    import numpy as np
+    curves = (result or {}).get("curves") or {}
+    r, det, inband = [], [], []
+    for p in points:
+        c = curves.get(p["band"])
+        if not c or not p.get("flux_err") or not c.get("mjd"):
+            continue
+        model = float(np.interp(p["mjd"], c["mjd"], c["flux"]))
+        r.append((p["flux"] - model) / p["flux_err"])
+        det.append(bool(p.get("detected")))
+        if c.get("lo") and c.get("hi"):
+            lo, hi = float(np.interp(p["mjd"], c["mjd"], c["lo"])), float(np.interp(p["mjd"], c["mjd"], c["hi"]))
+            inband.append(lo <= p["flux"] <= hi)
+        else:
+            inband.append(None)
+    if not r:
+        return None
+    r, det = np.array(r), np.array(det)
+    rd = r[det]
+    band_d = [b for b, d in zip(inband, det) if d and b is not None]
+    rnd = lambda v: None if v is None else round(float(v), 3)
+    return {"n": len(r), "n_det": int(det.sum()),
+            "chi2_det": rnd(np.mean(rd ** 2)) if len(rd) else None,
+            "med_abs_r_det": rnd(np.median(np.abs(rd))) if len(rd) else None,
+            "within3_det": rnd(np.mean(np.abs(rd) < 3)) if len(rd) else None,
+            "in_band_det": rnd(np.mean(band_d)) if band_d else None,
+            "within3": rnd(np.mean(np.abs(r) < 3))}
+
+
+# A fit's grade, from the median |residual| of the detections in their own errors (fit_quality's med_abs_r_det):
+# robust to a few bad points, and the detections are what carries the transient. Over v1-epoch1086's all-together
+# fits of the labeled transients about a quarter are good and half poor.
+GOOD_MED_R = 2.0
+POOR_MED_R = 5.0
+
+
+def fit_grade(quality):
+    """"good", "fair" or "poor" by the detections' median |residual|; None when there's nothing to grade."""
+    m = (quality or {}).get("med_abs_r_det")
+    if m is None:
+        return None
+    return "good" if m <= GOOD_MED_R else "fair" if m <= POOR_MED_R else "poor"
