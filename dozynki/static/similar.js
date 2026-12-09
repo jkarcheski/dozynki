@@ -1,4 +1,5 @@
-// DOZYNKI similar objects: a PCA map of the feature vectors and each object's nearest neighbors. Plain JS, no build step.
+// DOZYNKI similar objects: a PCA map of the feature vectors, or a UMAP / PCA map of SELDON's latent vectors, and each
+// object's nearest neighbors in the same space. Plain JS, no build step.
 
 const STORE_KEY = "dozynki.similar.v1";
 const SYMBOLS = { bogus: "x", sso: "triangle-up", star: "star", agn: "diamond", transient: "circle", other: "square", unsure: "circle-open" };
@@ -53,7 +54,7 @@ function fmt(v) {
 
 function defaultState() {
   return { truth: "blind", all_sources: false, object_list: "", vetted: "", survey: "lsst", unlabeled: true, hidden: [], groups: null, off: [], pool: "labeled", k: 8, selected: null,
-           colorby: "label" };
+           colorby: "label", space: "features", seldon_version: "" };
 }
 
 function loadState() {
@@ -69,7 +70,12 @@ function saveState() {
 }
 
 const query = () => new URLSearchParams({ truth: state.truth, ...Population.params(state),
-  groups: (state.groups || []).join(","), off: state.off.join(",") }).toString();
+  groups: (state.groups || []).join(","), off: state.off.join(","), space: state.space, seldon_version: state.seldon_version }).toString();
+const isSeldon = () => state.space !== "features";
+// SELDON's classes (ELAsTiCC's), each its own color when coloring by SELDON class
+const SELDON_COLORS = { SNIa: "#4e79a7", SNIax: "#a0cbe8", SNII: "#e15759", SNIIn: "#ff9d9a", SNIIb: "#f28e2b",
+  "SNIb/c": "#ffbe7d", SLSN: "#59a14f", PISN: "#8cd17d", ILOT: "#b07aa1" };
+const GROUP_NAMES = { seldon: "SELDON latent (standardized)", seldon_out: "SELDON's fit" };
 
 // ---------- rendering ----------
 
@@ -98,13 +104,27 @@ function renderChips() {
   });
   const n = DATA.objects.length, nl = DATA.objects.filter((o) => o.klass).length;
   const nt = DATA.objects.filter((o) => o.tns).length, nc = DATA.objects.filter((o) => o.tns?.type).length;
-  $("#pop").innerHTML = `<b>${n}</b> objects with cached data ${esc(Population.phrase(state))}, <b>${nl}</b> labeled`
-    + `, <b>${nt}</b> matched to TNS (${nc} classified) · <b>${DATA.columns.length}</b> features`;
+  $("#pop").innerHTML = isSeldon()
+    ? `<b>${n}</b> objects with a SELDON ${esc(DATA.version)} fit ${esc(Population.phrase(state))}, <b>${nl}</b> labeled`
+      + `, <b>${nt}</b> matched to TNS (${nc} classified) · <b>${DATA.columns.length}</b> latent dimensions`
+      + (!state.all_sources && !state.object_list && !state.vetted && (DATA.versions?.[DATA.version] || 0) > n
+        ? ` · <span class="muted">${DATA.versions[DATA.version]} objects are fitted in all: pick "everything queued" to see them</span>` : "")
+    : `<b>${n}</b> objects with cached data ${esc(Population.phrase(state))}, <b>${nl}</b> labeled`
+      + `, <b>${nt}</b> matched to TNS (${nc} classified) · <b>${DATA.columns.length}</b> features`;
+  $("#groups-bar").style.display = $("#pick").style.display = isSeldon() ? "none" : "";  // CSS sets their display
+  $("#map-title").textContent = { features: "Feature map", seldon_umap: "SELDON latent map · UMAP", seldon_pca: "SELDON latent map · PCA" }[state.space];
+  $("#map-info-features").hidden = isSeldon();
+  $("#map-info-seldon").hidden = !isSeldon();
+  $("#colorby button[data-v=seldon]").hidden = !isSeldon();
+  const versions = Object.keys(DATA.versions || {});
+  $("#seldon-version-wrap").style.display = isSeldon() ? "" : "none";  // which model's latents, shown even when there's one
+  $("#seldon-version").innerHTML = versions.map((v) => `<option value="${esc(v)}"${v === DATA.version ? " selected" : ""}>${esc(v)} (${DATA.versions[v]})</option>`).join("");
   $("#unlabeled").nextSibling.textContent = ` unlabeled (${n - nl})`;
 
   // feature groups, with how many of their features have any spread here
   const used = {};
   for (const c of DATA.columns) used[c.group] = (used[c.group] || 0) + 1;
+  if (isSeldon()) { $("#ids").innerHTML = DATA.objects.map((o) => `<option value="${esc(o.object_id)}">`).join(""); return; }
   $("#groups").innerHTML = Object.entries(DATA.groups).map(([g, label]) =>
     `<button data-g="${g}" class="${state.groups.includes(g) ? "on" : ""}">${esc(label)}${state.groups.includes(g) ? ` <span class="muted">${used[g] || 0}</span>` : ""}</button>`).join("")
     + `<details class="info"><summary title="More info">i</summary><div class="info-body">Broker scores are off by default: they are classifier output, not evidence.</div></details>`;
@@ -153,7 +173,9 @@ const supportNote = (o) => {
 function renderMap() {
   const hover = (o) => `<b>${esc(o.object_id)}</b><br>${esc(o.klass ?? "unlabeled")}${o.subclass ? ` · ${esc(o.subclass)}` : ""}`
     + `${o.alt_classes.length ? ` (could be ${esc(o.alt_classes.join(", "))})` : ""}`
-    + `${o.tns ? `<br>TNS ${esc(o.tns.name)} · ${esc(o.tns.type ?? "unclassified")}` : ""}<br>${o.n_features} of ${DATA.columns.length} features${supportNote(o)}`;
+    + `${o.tns ? `<br>TNS ${esc(o.tns.name)} · ${esc(o.tns.type ?? "unclassified")}` : ""}`
+    + (o.seldon ? `<br>SELDON ${esc(o.seldon.top ?? "—")} ${o.seldon.p != null ? o.seldon.p.toFixed(2) : ""}${o.seldon.redshift != null ? ` · z ${o.seldon.redshift.toFixed(2)}` : ""} · ${o.seldon.n_points ?? "?"} points`
+       : `<br>${o.n_features} of ${DATA.columns.length} features${supportNote(o)}`);
   const points = (objs) => ({ x: objs.map((o) => o.x), y: objs.map((o) => o.y), customdata: objs.map((o) => o.object_id),
                               text: objs.map(hover), hovertemplate: "%{text}<extra></extra>" });
   const trace = (objs, k, name) => ({
@@ -168,7 +190,15 @@ function renderMap() {
   const traces = [];
   // Show picks objects by label in either coloring
   const shown = DATA.objects.filter((o) => (o.klass ? !state.hidden.includes(o.klass) : state.unlabeled));
-  if (state.colorby === "tns") {
+  if (state.colorby === "seldon" && isSeldon()) {
+    for (const [cls, c] of Object.entries(SELDON_COLORS)) {
+      const objs = shown.filter((o) => o.seldon?.top === cls);
+      if (objs.length) traces.push({ type: "scatter", mode: "markers", name: `${cls} (${objs.length})`, ...points(objs),
+        marker: { color: c, size: 8, opacity: 0.85, line: { color: cssVar("--card"), width: 0.5 } } });
+    }
+    const rest = shown.filter((o) => !SELDON_COLORS[o.seldon?.top]);
+    if (rest.length) traces.push({ type: "scatter", mode: "markers", name: `other (${rest.length})`, ...points(rest), marker: { color: color(null), size: 5 } });
+  } else if (state.colorby === "tns") {
     const none = shown.filter((o) => !o.tns);
     if (none.length) traces.push({ type: "scatter", mode: "markers", name: "no TNS match", ...points(none),
                                    marker: { color: color(null), size: 4, opacity: fade(none, 0.5) } });
@@ -209,7 +239,7 @@ function renderMap() {
                   marker: { size: 17, color: "rgba(0,0,0,0)", line: { color: cssVar("--accent"), width: 3 } } });
   }
 
-  const pc = (i) => `PC${i + 1} (${(100 * (DATA.explained[i] || 0)).toFixed(0)}% of variance)`;
+  const pc = (i) => state.space === "seldon_umap" ? `UMAP ${i + 1}` : `PC${i + 1} (${(100 * (DATA.explained[i] || 0)).toFixed(0)}% of variance)`;
   const grid = { gridcolor: cssVar("--line"), zerolinecolor: cssVar("--line") };
   Plotly.react("map", traces, plotLayout({
     margin: { l: 50, r: 10, t: 10, b: 50 }, legend: { orientation: "h", x: 0, y: 1, yanchor: "bottom" },
@@ -221,6 +251,10 @@ function renderMap() {
 }
 
 function renderAxes() {
+  if (state.space === "seldon_umap") {
+    $("#axes").innerHTML = `<div class="muted" style="grid-column:1/-1">UMAP's axes have no meaning of their own: nearby points have similar SELDON latents, but distances between clusters and the clusters' sizes mean little. Switch to PCA for axes made of the latent dimensions.</div>`;
+    return;
+  }
   $("#axes").innerHTML = DATA.loadings.map((ws, i) => {
     const top = ws.slice(0, 6), max = Math.max(...top.map((w) => Math.abs(w.weight)), 1e-9);
     return `<div><h4>PC${i + 1} is mostly</h4>${top.map((w) => {
@@ -257,7 +291,7 @@ function renderNeighbors() {
     <span class="sw" style="background:var(--cls-${o.klass ?? "none"})"></span>${i ? `#${i}` : "selected"}</th>`).join("")}</tr>`;
   let group = null;
   const rows = NN.columns.map((c) => {
-    const g = c.group !== group ? `<tr><td class="grp" colspan="${objs.length + 1}">${esc(DATA.groups[c.group])}</td></tr>` : "";
+    const g = c.group !== group ? `<tr><td class="grp" colspan="${objs.length + 1}">${esc(DATA.groups[c.group] || GROUP_NAMES[c.group] || c.group)}</td></tr>` : "";
     group = c.group;
     return `${g}<tr><td title="${esc(c.name)} · present for ${(100 * c.coverage).toFixed(0)}% of objects">${esc(c.label)}</td>${
       objs.map((o, i) => `<td class="num${i ? "" : " q"}">${fmt(o.values[c.name])}</td>`).join("")}</tr>`;
@@ -314,7 +348,7 @@ async function load() {
   selectSeq++;  // neighbors asked for under the old settings no longer match the map
   Harvest.done($("#tiles").closest(".card"));  // and their lookup's tractor goes with them
   const card = $("#map").closest(".card");
-  Harvest.wait(card, "Placing every object on the feature map…");
+  Harvest.wait(card, isSeldon() ? `Placing every SELDON-fitted object by its latent${state.space === "seldon_umap" ? " (UMAP takes a few seconds the first time)" : ""}…` : "Placing every object on the feature map…");
   try {
     const data = await api(`/api/similar?${query()}`);
     if (seq !== loadSeq) return;
@@ -337,6 +371,12 @@ async function init() {
   if (fromUrl) state.selected = fromUrl;
   bindSeg("#truth", () => state.truth, (v) => { state.truth = v; load(); });
   bindSeg("#colorby", () => state.colorby, (v) => { state.colorby = v; render(); });
+  bindSeg("#space", () => state.space, (v) => {
+    state.space = v;
+    if (v === "features" && state.colorby === "seldon") { state.colorby = "label"; bindSeg("#colorby", () => state.colorby, (c) => { state.colorby = c; render(); }); }
+    load();
+  });
+  $("#seldon-version").onchange = (e) => { state.seldon_version = e.target.value; load(); };
   bindSeg("#pool", () => state.pool, (v) => { state.pool = v; select(state.selected); });
   $("#k").value = String(state.k);
   $("#k").onchange = (e) => { state.k = +e.target.value; select(state.selected); };

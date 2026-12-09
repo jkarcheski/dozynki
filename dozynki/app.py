@@ -735,11 +735,25 @@ def object_seldon(object_id: str, request: Request, refresh: bool = False, windo
     if not db.get_queue_item(object_id) or not db.cache_get(object_id, "antares"):
         raise HTTPException(404, "not in queue")
     if "seldon" in switches.off(_who(request)):
-        raise HTTPException(409, "SELDON is switched off in your Sources")
+        raise HTTPException(409, "SELDON is switched off in your Sources & fits")
     if _blind(request) and not _has_blind_label(object_id, _who(request)):
         raise HTTPException(403, "commit a blind label first")
     assemble.load_seldon(object_id, _who(request), refresh, fit_window)
     return assemble.seldon_opinion(object_id, _who(request))
+
+
+@app.post("/api/object/{object_id}/salt")
+def object_salt(object_id: str, request: Request, refresh: bool = False):
+    """A SALT3 fit of the object's light curve (assemble.load_salt), run when the vetter asks. An opinion, so in
+    blind mode only after the labeler's blind label."""
+    if not db.get_queue_item(object_id) or not db.cache_get(object_id, "antares"):
+        raise HTTPException(404, "not in queue")
+    if "salt" in switches.off(_who(request)):
+        raise HTTPException(409, "SALT is switched off in your Sources & fits")
+    if _blind(request) and not _has_blind_label(object_id, _who(request)):
+        raise HTTPException(403, "commit a blind label first")
+    assemble.load_salt(object_id, _who(request), refresh)
+    return assemble.salt_opinion(object_id, _who(request))
 
 
 @app.get("/api/reveal/{object_id}")
@@ -1484,10 +1498,17 @@ def _off(off):
 
 @app.get("/api/similar")
 def similar_map(request: Request, truth: str = "blind", all_sources: bool = False, groups: str = "", object_list: str = "",
-                vetted: str = "", survey: str = "lsst", off: str = ""):
-    """Every object's position on the first two principal components of its features, with its truth label."""
+                vetted: str = "", survey: str = "lsst", off: str = "", space: str = "features", seldon_version: str = ""):
+    """Every object's position on the first two principal components of its features, with its truth label; with
+    space seldon_umap or seldon_pca, every SELDON-fitted object placed by its latent vector instead."""
     try:
-        out = similar.projection(truth, all_sources, _groups(groups), object_list or None, _vetted(request, vetted), survey, _off(off))
+        if space.startswith("seldon_"):
+            out = similar.seldon_projection(space.removeprefix("seldon_"), seldon_version or None, "all", truth, all_sources,
+                                            object_list or None, _vetted(request, vetted), survey)
+        elif space == "features":
+            out = similar.projection(truth, all_sources, _groups(groups), object_list or None, _vetted(request, vetted), survey, _off(off))
+        else:
+            raise ValueError("space must be features, seldon_umap or seldon_pca")
     except ValueError as e:
         raise HTTPException(400, str(e))
     features = [{"name": name, "group": group, "label": label} for name, group, _, label in similar.FEATURES]
@@ -1497,11 +1518,14 @@ def similar_map(request: Request, truth: str = "blind", all_sources: bool = Fals
 @app.get("/api/similar/{object_id}")
 def similar_neighbors(object_id: str, request: Request, k: int = 8, truth: str = "blind", all_sources: bool = False,
                       groups: str = "", pool: str = "labeled", object_list: str = "", vetted: str = "",
-                      survey: str = "lsst", off: str = ""):
-    """The k objects closest to one in feature space. Nothing is stored."""
+                      survey: str = "lsst", off: str = "", space: str = "features", seldon_version: str = ""):
+    """The k objects closest to one in feature space (or, for a SELDON space, in SELDON's latent). Nothing is stored."""
     if pool not in ("labeled", "all"):
         raise HTTPException(400, "pool must be labeled or all")
     try:
+        if space.startswith("seldon_"):
+            return similar.seldon_neighbors(object_id, max(1, min(k, 24)), seldon_version or None, "all", truth, all_sources, pool,
+                                            object_list or None, _vetted(request, vetted), survey)
         return similar.neighbors(object_id, max(1, min(k, 24)), truth, all_sources, _groups(groups), pool, object_list or None,
                                  _vetted(request, vetted), survey, _off(off))
     except ValueError as e:

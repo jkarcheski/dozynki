@@ -16,16 +16,21 @@
   <!--nav-->
   <div id="pop" class="stats"></div>
   <div class="filterbar settings">
+    <span class="muted" title="What places the objects: DOZYNKI's own features, or SELDON's latent vector (what its encoder infers from the light curve; only objects with a SELDON fit)">Map</span>
+    <span class="seg" id="space"><button data-v="features" class="on">Features · PCA</button><button data-v="seldon_umap">SELDON latent · UMAP</button><button data-v="seldon_pca">SELDON latent · PCA</button></span>
+    <label id="seldon-version-wrap" style="display:none">version <select id="seldon-version" aria-label="SELDON version"></select></label>
+  </div>
+  <div class="filterbar settings">
     <span class="muted">Show</span>
     <span id="show-classes" class="chips"></span>
     <label title="Objects with no label yet, as small gray dots"><input type="checkbox" id="unlabeled"> unlabeled</label>
     <span class="muted">· truth</span>
     <span class="seg" id="truth"><button data-v="blind" class="on">first blind</button><button data-v="final">latest</button></span>
     <span class="muted">· color by</span>
-    <span class="seg" id="colorby" title="Label: your classes, with TNS objects ringed. TNS: the type TNS gives the object ANTARES matched it to, whatever its label; objects with no TNS match are small gray dots. Show still picks objects by label."><button data-v="label" class="on">label</button><button data-v="tns">TNS type</button></span>
+    <span class="seg" id="colorby" title="Label: your classes, with TNS objects ringed. TNS: the type TNS gives the object ANTARES matched it to, whatever its label; objects with no TNS match are small gray dots. Show still picks objects by label."><button data-v="label" class="on">label</button><button data-v="tns">TNS type</button><button data-v="seldon" title="SELDON's most likely class (from its all-together fit); objects without a fit are small gray dots">SELDON class</button></span>
     <label>objects <select id="population" aria-label="Which objects"></select></label>
   </div>
-  <div class="filterbar settings">
+  <div class="filterbar settings" id="groups-bar">
     <span class="muted" title="Which features make up the vector. They are scaled (median, IQR) but never weighted or fit to labels.">Features</span>
     <span id="groups" class="chips"></span>
   </div>
@@ -38,11 +43,13 @@
 <main class="lab-main">
   <section class="card wide">
     <div class="card-head">
-      <h2>Feature map <details class="info"><summary title="More info">i</summary><div class="info-body">The first two principal components of the feature vectors. Nearby points have similar features;
+      <h2><span id="map-title">Feature map</span> <details class="info"><summary title="More info">i</summary><div class="info-body" id="map-info-features">The first two principal components of the feature vectors. Nearby points have similar features;
       the axes are linear mixes of them, listed below. Missing values aren't filled in: each object is placed from the features
       it has, and a faded point lacks most of what an axis is made of, so its position along that axis is mostly a guess
       (it sits near the middle). Features fewer than 5% of objects have are left out. Click a point to list its nearest neighbors.
-      TNS matches are ANTARES's, cached when an object is labeled, by "Check TNS", or by building the TNS list in the vetter; they never enter the features.</div></details></h2>
+      TNS matches are ANTARES's, cached when an object is labeled, by "Check TNS", or by building the TNS list in the vetter; they never enter the features.</div><div class="info-body" id="map-info-seldon" hidden>Each object SELDON has fitted (its all-together fit, by the chosen model version), placed by its latent vector: the few numbers SELDON's encoder infers from the light curve, which its decoder draws the fitted curve from and its classifier reads its classes from. Each dimension is standardized first.
+      UMAP keeps neighborhoods (objects SELDON finds alike sit together) but not distances between clusters; PCA is linear, its axes listed below as mixes of the latent dimensions.
+      Nearest neighbors are then nearest in the latent, not in DOZYNKI's features. Only fitted objects are here: fit more with "Fit SELDON" in the vetter or seldon_batch.py.</div></details></h2>
       <span class="find">
         <input id="find" placeholder="object id" spellcheck="false" list="ids">
         <datalist id="ids"></datalist>

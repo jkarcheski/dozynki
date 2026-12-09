@@ -13,7 +13,7 @@
   <!--nav-->
   <div id="haystack" class="haystack"></div>
   <button id="tools-toggle" class="small" title="Hide or show the sampling toolbar and filter bar; the mode, filter and list stay as they are">Hide toolbar ▴</button>
-  <button id="sources-open" class="small" title="Choose which outside data sources (YSE PZ, archival light curves, brokers, crossmatch catalogs) the vetter fetches and shows for you">Sources</button>
+  <button id="sources-open" class="small" title="Choose which outside data sources (YSE PZ, archival light curves, brokers, crossmatch catalogs) and model fits (SELDON, SALT) the vetter fetches and shows for you, and which fits are drawn on the light curve">Sources &amp; fits</button>
   <div class="controls">
     <label class="toggle"><input type="checkbox" id="blind"> Blind mode</label>
     <span class="group mode" title="Random: every sampled object, as drawn. Filtered: a whole night is run through a saved filter from the filter lab, and you only see what passes. List: the objects of a list you loaded.">
@@ -66,10 +66,17 @@
 
 <dialog id="sources-dialog" class="list-dialog sources-dialog" aria-labelledby="sources-dialog-title">
   <form method="dialog">
-    <h2 id="sources-dialog-title">Data sources</h2>
-    <p class="muted">A source you switch off is neither fetched for you nor shown to you, so a slow or unreachable one
-      stops holding up your objects.</p>
+    <h2 id="sources-dialog-title">Data sources and fits</h2>
+    <p class="muted">A source or fit you switch off is neither fetched (or run) for you nor shown to you, so a slow or
+      unreachable one stops holding up your objects.</p>
     <div id="sources-list"></div>
+    <fieldset id="fits-draw"><legend>Drawn on the light curve</legend>
+      <p class="muted">Fits stay in the panel either way; these only choose what the light curve draws (also the
+        buttons above it). Fits never set the plot's zoom: the points do.</p>
+      <label><input type="checkbox" data-draw="seldon"> SELDON fit</label>
+      <label><input type="checkbox" data-draw="seldonBand"> SELDON's 68% band</label>
+      <label><input type="checkbox" data-draw="salt"> SALT3 fit</label>
+    </fieldset>
     <div id="sources-result" class="err" aria-live="polite"></div>
     <div class="row actions">
       <button value="close" formnovalidate>Cancel</button>
@@ -164,6 +171,10 @@
           <button data-mode="flux">Diff flux</button>
           <button data-mode="sci">LSST sci mag</button>
         </div>
+        <div class="seg" id="lc-fits" title="Draw a model fit on the light curve, or hide it (Sources &amp; fits keeps the choice)" hidden>
+          <button data-draw="seldon">SELDON</button>
+          <button data-draw="salt">SALT</button>
+        </div>
       </div>
       <div class="lc-row">
         <div id="lc" class="plot"></div>
@@ -175,6 +186,7 @@
       <div id="lc-archival" class="hint"></div>
       <div id="lc-absmag" class="hint"></div>
       <div id="lc-seldon" class="hint"></div>
+      <div id="lc-salt" class="hint"></div>
       <div class="lc-dl" id="lc-dl" hidden>
         Download <a id="lc-csv" download>CSV</a> · <a id="lc-txt" download>TXT</a>
         · <a id="lc-stamps" download title="Every LSST detection's science, template and difference stamps as FITS (pixels in nJy, from Fink), with the light curve. Takes a few seconds.">FITS stamps (.zip)</a>

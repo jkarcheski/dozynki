@@ -230,3 +230,12 @@ body:not(.list-mode) .list-only { display: none; }
 .seldon-fits tr.on th:first-child { font-weight: 600; }
 .seldon-fits tr.on { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 #lc-seldon .seg button { padding: 1px 8px; font-size: 12px; }
+/* fit toggles beside the light curve's mode buttons: lit = drawn */
+.lc-head { flex-wrap: wrap; }
+.lc-head .seg { flex-shrink: 0; }
+.lc-head .seg button { white-space: nowrap; }
+.lc-head #lc-mode { margin-left: auto; }
+.lc-head #lc-fits { margin-left: 0; }
+.lc-head #lc-fits[hidden] { display: none; }
+#fits-draw label { display: block; }
+#lc-salt .seg button { padding: 1px 8px; font-size: 12px; }

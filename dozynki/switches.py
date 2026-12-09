@@ -18,7 +18,8 @@ SOURCES = {
     "fink": ("Brokers", "Fink"),
     "lasair": ("Brokers", "Lasair"),
     "babamul": ("Brokers", "Babamul"),
-    "seldon": ("Brokers", "SELDON (local model)"),
+    "seldon": ("Fits", "SELDON (local model)"),
+    "salt": ("Fits", "SALT3 (sncosmo)"),
     "legacy_survey": ("Crossmatch", "Legacy Survey DR10"),
     "gaia": ("Crossmatch", "Gaia DR3"),
     "ps1": ("Crossmatch", "Pan-STARRS1"),
@@ -28,7 +29,7 @@ SOURCES = {
     "ztf": ("Crossmatch", "ZTF objects (ALeRCE)"),
 }
 CATALOGS = frozenset(k for k, (group, _) in SOURCES.items() if group == "Crossmatch")
-BROKERS = ("alerce", "fink", "lasair", "babamul", "seldon")
+BROKERS = ("alerce", "fink", "lasair", "babamul", "seldon", "salt")  # opinions, hidden whole when off
 
 
 def listing():

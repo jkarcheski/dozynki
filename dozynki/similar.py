@@ -322,3 +322,143 @@ def neighbors(object_id, k=8, truth="blind", all_sources=False, groups=DEFAULT_G
         "columns": m["columns"],
         "pool_size": int(ok.sum()),
     }
+
+
+# ---------- SELDON's latent space: a map of what SELDON infers, not of hand-made features ----------
+#
+# SELDON's encoder turns each light curve into a short latent vector (z_mean, the posterior mean; 6 numbers for
+# v1-epoch1086) that its decoder draws the fitted curve from and its classifier reads its classes from. Objects
+# close in it have light curves SELDON finds alike. Only objects someone has fitted (in the vetter, or with
+# seldon_batch.py) have one; the "all together" fit by default. Each latent dimension is standardized before UMAP
+# or PCA, so none dominates by its scale.
+
+SELDON_METHODS = ("umap", "pca")
+UMAP_NEIGHBORS = 15
+UMAP_MIN_DIST = 0.1
+_umap_cache = {}  # (version, fit, ids, latents) -> embedding; UMAP takes seconds, and the page asks often
+
+
+def seldon_versions():
+    """{version: objects with a latent}, newest version last."""
+    out = {}
+    for r in db.query("SELECT kind, COUNT(DISTINCT object_id) AS n FROM cache WHERE kind LIKE 'seldon@%' GROUP BY kind"):
+        v = r["kind"][len("seldon@"):].split(":", 1)[0]
+        out[v] = out.get(v, 0) + r["n"]
+    return out
+
+
+def seldon_latents(version=None, fit="all"):
+    """{object_id: {"z": [...], "classes": {...}, "redshift": ...}} for every object with a SELDON fit by version
+    (config.SELDON_VERSION by default) that has a latent; an object fitted for several labelers, its latest fit."""
+    from . import config
+    version = version or config.SELDON_VERSION
+    out = {}
+    for r in db.query("SELECT object_id, kind, payload FROM cache WHERE kind LIKE ? ORDER BY fetched_at",
+                      (f"seldon@{version}:%",)):
+        if not r["kind"].startswith(f"seldon@{version}:"):  # LIKE's _ matches any character
+            continue
+        res = ((json.loads(r["payload"]).get("fits") or {}).get(fit) or {}).get("result") or {}
+        if res.get("z_mean"):
+            out[r["object_id"]] = {"z": res["z_mean"], "classes": res.get("classes") or {},
+                                   "redshift": (res.get("redshift") or {}).get("z"), "n_points": res.get("n_given")}
+    return out
+
+
+def _seldon_matrix(version, fit, truth, all_sources, object_list, vetted, survey):
+    latents = seldon_latents(version, fit)
+    ids = population_ids(all_sources, object_list, vetted, survey)
+    ids = sorted(oid for oid in latents if oid in ids)
+    dims = {len(latents[oid]["z"]) for oid in ids}
+    if len(dims) > 1:  # fits by different heads of one version shouldn't happen; keep the common size
+        n = max(dims, key=lambda d: sum(len(latents[o]["z"]) == d for o in ids))
+        ids = [oid for oid in ids if len(latents[oid]["z"]) == n]
+    Z = np.array([latents[oid]["z"] for oid in ids], dtype=float) if ids else np.zeros((0, 0))
+    if len(ids):
+        sd = Z.std(axis=0)
+        Z = (Z - Z.mean(axis=0)) / np.where(sd > 0, sd, 1)
+    return ids, Z, latents, truth_labels(truth)
+
+
+def _seldon_columns(Z):
+    return [{"name": f"z{i}", "label": f"latent {i + 1}", "group": "seldon", "coverage": 1.0} for i in range(Z.shape[1])]
+
+
+def _seldon_info(lat):
+    classes = lat["classes"]
+    top = max(classes, key=classes.get) if classes else None
+    return {"top": top, "p": classes.get(top) if top else None, "redshift": lat["redshift"], "n_points": lat["n_points"]}
+
+
+def _umap(key, Z):
+    if key not in _umap_cache:
+        import umap  # imported on first use: numba compiles for a few seconds
+        reducer = umap.UMAP(n_neighbors=min(UMAP_NEIGHBORS, len(Z) - 1), min_dist=UMAP_MIN_DIST, random_state=0)
+        _umap_cache.clear()  # only the latest map is kept
+        _umap_cache[key] = reducer.fit_transform(Z)
+    return _umap_cache[key]
+
+
+def seldon_projection(method="umap", version=None, fit="all", truth="blind", all_sources=False, object_list=None, vetted=None,
+                      survey="lsst"):
+    """Every fitted object placed by its SELDON latent: UMAP (nonlinear; distances between clusters mean little)
+    or PCA (linear; its axes are mixes of latent dimensions, listed). The same shape as projection()."""
+    from . import config
+    if method not in SELDON_METHODS:
+        raise ValueError(f"method must be one of {SELDON_METHODS}")
+    version = version or config.SELDON_VERSION
+    ids, Z, latents, labels = _seldon_matrix(version, fit, truth, all_sources, object_list, vetted, survey)
+    cols = _seldon_columns(Z)
+    base = {"columns": cols, "explained": [], "loadings": [], "space": f"seldon_{method}", "version": version, "fit": fit,
+            "versions": seldon_versions()}
+    if len(ids) < 4:
+        return base | {"objects": []}
+    if method == "pca":
+        pcs, explained, vt, _ = pca(Z)
+        xy = pcs[:, :2]
+        base["explained"] = [float(e) for e in explained]
+        base["loadings"] = [sorted(({"feature": c["name"], "label": c["label"], "weight": float(w)} for c, w in zip(cols, vt[i])),
+                                   key=lambda d: -abs(d["weight"])) for i in range(2)]
+    else:
+        xy = _umap((version, fit, tuple(ids), Z.round(4).tobytes()), Z)
+    matched = tns.cached()
+    return base | {"objects": [{"object_id": oid, "x": float(xy[i, 0]), "y": float(xy[i, 1]), "n_features": Z.shape[1],
+                                "support": [1.0, 1.0], **_label(labels, oid), "tns": _tns(matched, oid),
+                                "seldon": _seldon_info(latents[oid])} for i, oid in enumerate(ids)]}
+
+
+def seldon_neighbors(object_id, k=8, version=None, fit="all", truth="blind", all_sources=False, pool="labeled", object_list=None,
+                     vetted=None, survey="lsst"):
+    """The k objects nearest one in SELDON's latent space (Euclidean, standardized dimensions). The same shape as
+    neighbors(), its values the latent dimensions and SELDON's top class, probability and redshift."""
+    ids, Z, latents, labels = _seldon_matrix(version, fit, truth, all_sources, object_list, vetted, survey)
+    if object_id not in ids:
+        raise KeyError(object_id)
+    i = ids.index(object_id)
+    dist = np.sqrt(((Z - Z[i]) ** 2).mean(axis=1))
+    ok = np.ones(len(ids), bool)
+    ok[i] = False
+    if pool == "labeled":
+        ok &= np.array([oid in labels for oid in ids])
+    order = [j for j in np.argsort(np.where(ok, dist, np.inf)) if ok[j]][:k]
+    cols = _seldon_columns(Z) + [{"name": name, "label": label, "group": "seldon_out", "coverage": 1.0} for name, label in
+                                 (("seldon_top", "SELDON's class"), ("seldon_p", "its probability"), ("seldon_z", "SELDON redshift"),
+                                  ("seldon_n", "points fitted"))]
+    matched = tns.cached()
+
+    def values(j):
+        info = _seldon_info(latents[ids[j]])
+        return {**{f"z{d}": float(Z[j, d]) for d in range(Z.shape[1])}, "seldon_top": info["top"], "seldon_p": info["p"],
+                "seldon_z": info["redshift"], "seldon_n": info["n_points"]}
+
+    def entry(j):
+        diffs = sorted(((f"z{d}", float(Z[j, d] - Z[i, d])) for d in range(Z.shape[1])), key=lambda d: -abs(d[1]))
+        return {"object_id": ids[j], **_label(labels, ids[j]), "tns": _tns(matched, ids[j]), "thumbs": _thumbs(ids[j]),
+                "values": values(j), "distance": float(dist[j]), "shared": Z.shape[1], "differs": diffs[:3]}
+
+    return {
+        "query": {"object_id": object_id, **_label(labels, object_id), "tns": _tns(matched, object_id), "thumbs": _thumbs(object_id),
+                  "values": values(i), "n_features": Z.shape[1]},
+        "neighbors": [entry(j) for j in order],
+        "columns": cols,
+        "pool_size": int(ok.sum()),
+    }

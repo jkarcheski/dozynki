@@ -324,3 +324,28 @@ def test_objects_missing_a_feature_do_not_collapse():
     scores, _, no_match = gaia_like()
     # objects without a Gaia match should still spread along PC1 somewhat, not sit on one line
     assert scores[no_match, 0].std() > 0.25 * scores[~no_match, 0].std()
+
+
+# ---------- SELDON's latent map ----------
+
+def _fitted(oid, z, top="SNIa", version="vT"):
+    from dozynki import db
+    db.add_to_queue(oid, f"ANT_{oid}", 150.0, 2.0, "test", {})
+    db.cache_put(oid, f"seldon@{version}:tester", {"enabled": True, "version": version, "fits": {"all": {"result": {
+        "z_mean": list(z), "classes": {top: 0.8, "SNII": 0.2}, "redshift": {"z": 0.1}, "n_given": 20}}}})
+
+
+@pytest.mark.parametrize("method", ["pca", "umap"])
+def test_seldon_latent_map_places_fitted_objects_and_finds_latent_neighbors(method):
+    r = rng(3)
+    ids = [f"18000000000000{i:04d}" for i in range(30)]
+    for i, oid in enumerate(ids):  # two clusters in the latent
+        _fitted(oid, r.normal(5 if i < 15 else -5, 0.3, 6), "SNIa" if i < 15 else "SLSN")
+    out = similar.seldon_projection(method, version="vT", all_sources=True)
+    got = {o["object_id"]: o for o in out["objects"] if o["object_id"] in ids}
+    assert len(got) == 30 and out["space"] == f"seldon_{method}" and "vT" in out["versions"]
+    assert got[ids[0]]["seldon"] == {"top": "SNIa", "p": 0.8, "redshift": 0.1, "n_points": 20}
+    assert len(out["explained"]) == (2 if method == "pca" else 0)
+    nn = similar.seldon_neighbors(ids[0], k=5, version="vT", all_sources=True, pool="all")
+    assert all(n["object_id"] in ids[:15] for n in nn["neighbors"])  # its own cluster
+    assert nn["query"]["values"]["seldon_top"] == "SNIa" and nn["columns"][0]["label"] == "latent 1"

@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 from . import archival, config, crossmatch, db, switches
-from .brokers import alerce, antares, babamul_client, fink, lasair, seldon, yse
+from .brokers import alerce, antares, babamul_client, fink, lasair, salt, seldon, yse
 
 # Per-point fields that are classifier / ML outputs rather than measurements.
 OPINION_POINT_FIELDS = {"reliability", "rb", "drb"}
@@ -329,6 +329,58 @@ def seldon_opinion(object_id, labeler):
     return _seldon_opinion(raw)
 
 
+def salt_kind(labeler):
+    """SALT fits are cached per labeler, like SELDON's: they include the labeler's own YSE PZ photometry."""
+    return f"salt:{labeler}"
+
+
+def _tns_redshift(hit):
+    """TNS's redshift of the object's match, from its cached TNS matches (hit), if TNS has one."""
+    from .tns import best  # tns imports this module
+    z = (best(hit["data"]) or {}).get("redshift") if hit else None
+    try:
+        return float(z) if z not in (None, "") and float(z) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _salt_points(raw):
+    return _seldon_curves(raw)["all"]
+
+
+def load_salt(object_id, labeler, refresh=False):
+    """A SALT3 fit for the vetter, which asks for it ("Fit SALT"), of the points SELDON's "all together" fit gets,
+    at TNS's redshift when it has one. From the cache unless the light curve or TNS's redshift changed, or refresh."""
+    kind = salt_kind(labeler)
+    hit = db.cache_get(object_id, kind)
+    points, z = _salt_points(_seldon_raw(object_id, labeler)), _tns_redshift(db.cache_get(object_id, "tns"))
+    old = hit["data"] if hit else None
+    if refresh or not old or _salt_outdated(old, points, z):
+        old = {"enabled": True, "model": salt.MODEL, "tns_redshift": z, "fit": salt.fit(points, z)}
+        db.cache_put(object_id, kind, old)
+    return old
+
+
+def _salt_outdated(data, points, z):
+    return data["fit"].get("input") != salt.signature(points) or data.get("tns_redshift") != z
+
+
+def _salt_opinion(raw):
+    """The labeler's cached SALT fit, None if they haven't asked for one; stale when its light curve has grown or
+    TNS's redshift changed (raw's "tns_hit": the cached TNS matches)."""
+    data = (raw.get("salt") or {}).get("data")
+    if not data or data.get("off"):
+        return data
+    return data | {"stale": _salt_outdated(data, _salt_points(raw), _tns_redshift(raw.get("tns_hit")))}
+
+
+def salt_opinion(object_id, labeler):
+    """What the vetter shows of labeler's SALT fit now."""
+    raw = _seldon_raw(object_id, labeler) | {"salt": db.cache_get(object_id, salt_kind(labeler)),
+                                             "tns_hit": db.cache_get(object_id, "tns")}
+    return _salt_opinion(raw)
+
+
 LASAIR_RETRY_SECONDS = 1800  # a failed or throttled Lasair fetch is tried again after this long
 
 
@@ -358,7 +410,9 @@ def _lasair_failed(hit):
 def with_profile(object_id, raw, labeler, refresh=False):
     """raw plus what labeler's own logins fetch, YSE PZ and Lasair, unless they switched it off."""
     off = switches.off(labeler)
-    raw = raw | {"seldon": db.cache_get(object_id, seldon_kind(labeler))}  # only ever run when asked (load_seldon)
+    raw = raw | {"seldon": db.cache_get(object_id, seldon_kind(labeler)),  # only ever run when asked (load_seldon)
+                 "salt": db.cache_get(object_id, salt_kind(labeler)),  # and load_salt
+                 "tns_hit": db.cache_get(object_id, "tns")}
     if "yse" not in off:
         raw = with_yse(object_id, raw, labeler, refresh)
     return raw if "lasair" in off else with_lasair(object_id, raw, labeler, refresh)
@@ -381,6 +435,8 @@ def quick(object_id, labeler):
     off = switches.off(labeler)
     raw = _gather(object_id)
     raw["seldon"] = db.cache_get(object_id, seldon_kind(labeler))
+    raw["salt"] = db.cache_get(object_id, salt_kind(labeler))
+    raw["tns_hit"] = db.cache_get(object_id, "tns")
     raw["yse"] = (db.cache_get(object_id, yse.cache_kind(labeler)) if yse.login_for(labeler)
                   else {"data": {"enabled": False}, "fetched_at": None})
     raw["lasair"] = db.cache_get(object_id, "lasair") or (None if lasair.token_for(labeler)
@@ -583,6 +639,7 @@ def opinions(raw):
         "yse": _yse_opinion((raw.get("yse") or {}).get("data") or {}),
         "lasair": (raw.get("lasair") or {}).get("data"),
         "seldon": _seldon_opinion(raw),
+        "salt": _salt_opinion(raw),
     }
 
 

@@ -500,12 +500,15 @@ function openSources() {
   $("#sources-list").innerHTML = Object.entries(groups).map(([group, items]) => `<fieldset><legend>${esc(group)}</legend>`
     + items.map((s) => `<label><input type="checkbox" data-key="${esc(s.key)}" ${off.has(s.key) ? "" : "checked"}> ${esc(s.label)}</label>`).join("")
     + `</fieldset>`).join("");
+  document.querySelectorAll("#fits-draw input[data-draw]").forEach((b) => { b.checked = !!fitsDrawn[b.dataset.draw]; });
   $("#sources-result").textContent = "";
   $("#sources-dialog").showModal();
 }
 
 async function saveSources() {
   const off = [...$("#sources-list").querySelectorAll("input[data-key]")].filter((b) => !b.checked).map((b) => b.dataset.key);
+  const drawn = Object.fromEntries([...document.querySelectorAll("#fits-draw input[data-draw]")].map((b) => [b.dataset.draw, b.checked]));
+  const offBefore = JSON.stringify([...CFG.data_sources_off].sort());
   try {
     CFG.data_sources_off = (await api("/api/config/data-sources", { method: "POST", body: { off } })).off;
   } catch (e) {
@@ -513,7 +516,8 @@ async function saveSources() {
     return;
   }
   $("#sources-dialog").close();
-  if (cur) loadObject(cur.evidence.object_id);
+  setFitsDrawn(drawn);
+  if (cur && JSON.stringify([...CFG.data_sources_off].sort()) !== offBefore) loadObject(cur.evidence.object_id);
 }
 
 // ---------- object lists: any objects, by alert ID, diaObjectId, ANTARES locus or position (lists.py) ----------
@@ -997,9 +1001,11 @@ function renderLightcurve(ev) {
       hovertemplate: `%{x:.3f}<br>${limit ? (lcMode === "flux" ? "below " : "fainter than ") : ""}%{y:.3g}<extra>${survey} ${band} ${{ upper_limit: "non-detection", forced_limit: `forced, S/N < ${FORCED_DET_SNR}` }[kind] || kind}</extra>`,
     });
   }
-  traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces());
+  traces.push(...yseTraces(ev.yse_photometry), ...archivalTraces(ev.archival), ...seldonTraces(), ...saltTraces());
   renderArchivalNote(ev.archival);
   renderSeldonNote();
+  renderSaltNote();
+  renderLcFits();
   if (!traces.length) { $("#lc").innerHTML = `<div class="loading">No points in this view.</div>`; renderAbsMagNote(null); return; }
   const css = getComputedStyle(document.documentElement);
   const ink = css.getPropertyValue("--ink"), line = css.getPropertyValue("--line");
@@ -1018,7 +1024,7 @@ function renderLightcurve(ev) {
     yaxis: {
       title: { flux: "difference flux (nJy)", mag: "difference mag (AB)", sci: "total mag (LSST sci; ZTF ref+diff)" }[lcMode],
       autorange: lcMode === "flux" ? true : "reversed", gridcolor: line, zerolinecolor: ink, zeroline: lcMode === "flux",
-      ...((lcMode === "flux" || traces.some((t) => t.meta === "seldon-band")) && yRangeOf(traces)
+      ...((lcMode === "flux" || traces.some(isFitTrace)) && yRangeOf(traces)
         ? { autorange: false, range: yRangeOf(traces) } : {}),
     },
     legend: { orientation: "h", y: -0.18 },
@@ -1048,7 +1054,8 @@ function renderLightcurve(ev) {
 const MIN_TIME_RANGE = 1; // MJD; short light curves are shown in at least a 1-day window, like ANTARES
 
 function defaultTimeRange(traces) {
-  const xs = traces.flatMap((t) => t.x);
+  const pts = traces.filter((t) => !isFitTrace(t) && t.x.length);
+  const xs = (pts.length ? pts : traces).flatMap((t) => t.x);
   const lo = Math.min(...xs), hi = Math.max(...xs);
   const pad = Math.max((hi - lo) * 0.05, (MIN_TIME_RANGE - (hi - lo)) / 2);
   return [lo - pad, hi + pad];
@@ -1686,6 +1693,7 @@ function renderOpinions() {
     <div style="font-size:12px">catalogs: ${(an.catalogs || []).map(esc).join(", ") || "none"}</div>`;
   html += renderBabamul(op.babamul || {});
   html += renderSeldon(op.seldon);
+  html += renderSalt(op.salt);
   html += renderYse(op.yse || {});
   el.innerHTML = html;
 }
@@ -1728,7 +1736,38 @@ const SELDON_SOURCES = ["lsst", "ztf", "yse", "all"];
 const SELDON_FIT_BUTTON = (label) => `<button class="small" data-seldon-fit title="Run SELDON on this object's LSST, ZTF and YSE PZ light curves, each alone and all together (a few seconds the first time, then about a second each)">${label}</button>`;
 let seldonFitting = false;
 let seldonShown = "all";  // whose fit is drawn on the light curve
-let seldonBands = true;  // its 68% uncertainty band shaded too
+
+// Which fits the light curve draws (Sources & fits, and the SELDON / SALT buttons above the light curve); this
+// browser's choice. Fits are always listed in the Classifiers panel.
+const FITS_KEY = "dozynki.fitsDrawn";
+let fitsDrawn = { seldon: true, seldonBand: true, salt: true };
+try { fitsDrawn = { ...fitsDrawn, ...JSON.parse(localStorage.getItem(FITS_KEY) || "{}") }; } catch {}
+function setFitsDrawn(change) {
+  fitsDrawn = { ...fitsDrawn, ...change };
+  try { localStorage.setItem(FITS_KEY, JSON.stringify(fitsDrawn)); } catch {}
+  if (cur) renderLightcurve(cur.evidence);
+}
+const isFitTrace = (t) => t.meta === "fit" || t.meta === "seldon-band";
+
+// the SELDON / SALT buttons above the light curve: shown once a fit is there to draw, lit while it is drawn
+function renderLcFits() {
+  const el = $("#lc-fits");
+  if (!el) return;
+  const s = seldonFits(), salt = saltFit();
+  const has = { seldon: !!(s && seldonShownFit(s)[1]?.result), salt: !!salt?.fit?.result?.curves };
+  el.hidden = !has.seldon && !has.salt;
+  el.querySelectorAll("button[data-draw]").forEach((b) => {
+    const k = b.dataset.draw;
+    b.hidden = !has[k];
+    b.classList.toggle("on", !!fitsDrawn[k]);
+    b.title = `${fitsDrawn[k] ? "Hide" : "Draw"} the ${k === "salt" ? "SALT3" : "SELDON"} fit on the light curve`;
+  });
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("#lc-fits button[data-draw]");
+  if (b) setFitsDrawn({ [b.dataset.draw]: !fitsDrawn[b.dataset.draw] });
+});
 
 function seldonFits() {
   const s = cur?.revealed && cur.opinions ? cur.opinions.seldon : undefined;
@@ -1747,13 +1786,14 @@ function hexAlpha(hex, a) {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
-// The y range of the light curve's points and curves, leaving out SELDON's band (one that reaches zero flux has
-// no faint edge in magnitudes) and, in Diff flux, upper limits (a shallow non-detection's limit can be a million
+// The y range of the light curve's points, leaving out model fits (SELDON, SALT: they are drawn over the points
+// but never set the zoom, so a fit running off to faint magnitudes or a long forecast doesn't squash the data)
+// and, in Diff flux, upper limits (a shallow non-detection's limit can be a million
 // nJy, squashing every real point against zero; it stays drawn, above the plot).
 function yRangeOf(traces) {
   let lo = Infinity, hi = -Infinity;
   for (const t of traces) {
-    if (t.meta === "seldon-band" || (lcMode === "flux" && t.meta === "limit")) continue;
+    if (isFitTrace(t) || (lcMode === "flux" && t.meta === "limit")) continue;
     t.y.forEach((y, i) => {
       if (y === null || y === undefined || !Number.isFinite(y)) return;
       const e = t.error_y?.array?.[i] || 0;
@@ -1824,10 +1864,11 @@ function renderSeldonNote() {
   const pick = SELDON_SOURCES.filter((k) => s.fits[k]?.result?.curves)
     .map((k) => `<button data-seldon-show="${k}" class="${k === key ? "on" : ""}">${seldonLabel(s, k)}</button>`).join("");
   const hasBand = key && s.fits[key].result.curves[Object.keys(s.fits[key].result.curves)[0]]?.lo;
+  if (key && !fitsDrawn.seldon) { el.innerHTML = `SELDON fit hidden <button class="small" data-draw-fit="seldon">Draw it</button>`; return; }
   el.innerHTML = key
     ? `SELDON${s.version ? ` <span class="muted">${esc(s.version)}</span>` : ""} fit: dashed, dotted for its 30-day forecast${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} `
       + `<span class="seg">${pick}</span>`
-      + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${seldonBands ? " checked" : ""}> 68% band</label>`
+      + (hasBand ? ` <label title="SELDON's predictive 68% band: its latent drawn from the posterior, plus the error it predicts for each point (as it was trained)"><input type="checkbox" data-seldon-bands${fitsDrawn.seldonBand ? " checked" : ""}> 68% band</label>`
         : ` <span class="muted">made by an older version: no uncertainty band or redshift</span> ${SELDON_FIT_BUTTON("Fit again")}`)
     : `SELDON: no fit to draw.`;
   el.innerHTML += `<div>${seldonRangeNote(s)}</div>`;
@@ -1867,8 +1908,7 @@ async function fitSeldon(window) {
 
 document.addEventListener("change", (e) => {
   if (!e.target.matches("[data-seldon-bands]") || !cur) return;
-  seldonBands = e.target.checked;
-  renderLightcurve(cur.evidence);
+  setFitsDrawn({ seldonBand: e.target.checked });
 });
 
 document.addEventListener("click", (e) => {
@@ -1892,7 +1932,7 @@ document.addEventListener("click", (e) => {
 // greys out the time outside the range SELDON was fitted on, when a fit of a range is drawn
 function seldonRangeShapes() {
   const s = seldonFits(), w = s?.window;
-  if (!w || lcMode === "sci" || !seldonShownFit(s)[1]?.result) return [];
+  if (!w || !fitsDrawn.seldon || lcMode === "sci" || !seldonShownFit(s)[1]?.result) return [];
   const shade = (x0, x1) => ({ type: "rect", xref: "x", yref: "paper", x0, x1, y0: 0, y1: 1, layer: "below",
                                fillcolor: "rgba(128,128,128,0.15)", line: { width: 0 } });
   return [shade(-1e6, w[0]), shade(w[1], 1e6)];
@@ -1900,7 +1940,7 @@ function seldonRangeShapes() {
 
 function seldonTraces() {
   const s = seldonFits();
-  if (!s || lcMode === "sci") return [];
+  if (!s || !fitsDrawn.seldon || lcMode === "sci") return [];
   const [key, f] = seldonShownFit(s);
   const r = f?.result;
   if (!r) return [];
@@ -1909,7 +1949,7 @@ function seldonTraces() {
   const toY = (v, faint) => lcMode === "flux" ? v : v > 0 ? 31.4 - 2.5 * Math.log10(v) : faint;
   for (const [band, c] of Object.entries(r.curves)) {
     const color = seldonBandColor(band);
-    if (seldonBands && c.lo && c.hi) {  // the band first, so the curve is drawn over it
+    if (fitsDrawn.seldonBand && c.lo && c.hi) {  // the band first, so the curve is drawn over it
       const edge = { x: c.mjd, mode: "lines", type: "scatter", hoverinfo: "skip", showlegend: false, line: { width: 0, color }, meta: "seldon-band" };
       traces.push({ ...edge, y: c.hi.map((v) => toY(v, 99)), name: `SELDON ${band} 84%` },
         { ...edge, y: c.lo.map((v) => toY(v, 99)), name: `SELDON ${band} 16%`, fill: "tonexty", fillcolor: hexAlpha(color, 0.14) });
@@ -1921,11 +1961,97 @@ function seldonTraces() {
       if (hi - lo < 2) continue;
       traces.push({
         x: c.mjd.slice(lo, hi), y: y.slice(lo, hi), mode: "lines", type: "scatter", hoverinfo: "skip",
-        name: `SELDON ${s.sources?.[key] || key} ${band} ${label}`, showlegend: false, line: { color, width: 1.5, dash }, opacity: 0.8,
+        name: `SELDON ${s.sources?.[key] || key} ${band} ${label}`, showlegend: false, line: { color, width: 1.5, dash }, opacity: 0.8, meta: "fit",
       });
     }
   }
   return traces;
+}
+
+// SALT3 (brokers/salt.py, sncosmo), run when asked and cached: the SN Ia template fitted to the points SELDON's
+// "all together" fit gets, at TNS's redshift when TNS has one. Drawn dash-dot, in the Diff mag and Diff flux views.
+const SALT_FIT_BUTTON = (label) => `<button class="small" data-salt-fit title="Fit the SALT3 SN Ia template to this object's light curve (LSST, ZTF and YSE PZ points; under a second)">${label}</button>`;
+let saltFitting = false;
+
+function saltFit() {
+  const s = cur?.revealed && cur.opinions ? cur.opinions.salt : undefined;
+  return s && !s.off && s.fit ? s : null;
+}
+
+function renderSalt(s) {
+  if (s?.off) return "";
+  let html = `<h3>SALT3 <span class="muted">sncosmo · SN Ia template</span></h3>`;
+  const note = (t) => html + `<div class="muted" style="font-size:12px">${t}</div>`;
+  if (!s?.fit) return note(`not fitted yet ${SALT_FIT_BUTTON("Fit SALT")}`);
+  const f = s.fit, r = f.result;
+  const took = f.seconds != null ? ` <span class="muted">(${fmt(f.seconds, 2)} s)</span>` : "";
+  const again = s.stale ? ` <span class="pill warn" title="its light curve has new points, or TNS's redshift changed, since this fit">stale</span> ${SALT_FIT_BUTTON("Fit again")}` : "";
+  if (!r) return note(esc(f.errors?.model || f.errors?.points || "no fit").slice(0, 200) + took + again);
+  const p = r.params, e = r.errors || {};
+  const pm = (k, d) => `${fmt(p[k], d)}${e[k] != null ? ` <span class="muted">± ${fmt(e[k], d)}</span>` : ""}`;
+  const bound = (k) => r.at_bounds?.includes(k) ? ' <span class="pill warn" title="ended on its bound: the template doesn\'t fit well">bound</span>' : "";
+  const rchi = r.ndof > 0 ? r.chi2 / r.ndof : null;
+  html += `<table style="font-size:12px"><tr><th>z</th><td>${r.z_fixed ? `${fmt(p.z, 4)} <span class="muted">(TNS)</span>` : pm("z", 3)}${bound("z")}</td></tr>`
+    + `<tr><th>t0</th><td>${pm("t0", 2)}${bound("t0")}</td></tr>`
+    + `<tr><th>x1</th><td>${pm("x1", 2)}${bound("x1")}</td></tr>`
+    + `<tr><th>c</th><td>${pm("c", 3)}${bound("c")}</td></tr>`
+    + `<tr><th title="peak rest-frame Bessell B, AB">peak B</th><td>${fmt(r.peak_mag, 2)}</td></tr>`
+    + `<tr><th>χ²/dof</th><td>${rchi == null ? "—" : `<b class="${rchi > 3 ? "warn" : ""}">${fmt(rchi, 2)}</b>`} <span class="muted">(${fmt(r.chi2, 1)} / ${r.ndof}; ${r.n_points} of ${r.n_given} points, within ${SALT_PHASES} rest-frame days of peak)</span></td></tr></table>`;
+  const skipped = Object.entries(r.skipped_bands || {});
+  if (skipped.length) html += `<div class="muted" style="font-size:12px">left out, no filter curve: ${skipped.map(([b, n]) => `${esc(b)} (${n})`).join(", ")}</div>`;
+  return html + `<div class="muted" style="font-size:12px">fitted in ${fmt(f.seconds, 2)} s. A poor χ² or a parameter on its bound means it isn't a normal SN Ia.${again}</div>`;
+}
+const SALT_PHASES = "−20 to +50";
+
+function renderSaltNote() {
+  const el = $("#lc-salt");
+  if (!el) return;
+  const s = cur?.revealed && cur.opinions ? cur.opinions.salt : undefined;
+  if (s === undefined || s?.off) { el.innerHTML = ""; return; }
+  if (saltFitting) { el.textContent = "Fitting SALT…"; return; }
+  if (!s?.fit) { el.innerHTML = `SALT3: ${SALT_FIT_BUTTON("Fit SALT")}`; return; }
+  const r = s.fit.result;
+  if (!r?.curves) { el.innerHTML = `SALT3: no fit <span class="muted">(${esc(s.fit.errors?.model || s.fit.errors?.points || "").slice(0, 120)})</span>`; return; }
+  if (!fitsDrawn.salt) { el.innerHTML = `SALT3 fit hidden <button class="small" data-draw-fit="salt">Draw it</button>`; return; }
+  const rchi = r.ndof > 0 ? r.chi2 / r.ndof : null;
+  el.innerHTML = `SALT3 fit: dash-dot${lcMode === "sci" ? " (in the Diff mag and Diff flux views)" : ""} · x1 ${fmt(r.params.x1, 2)}, c ${fmt(r.params.c, 2)}, z ${fmt(r.params.z, 3)}${r.z_fixed ? " (TNS)" : ""}, χ²/dof ${fmt(rchi, 1)}`
+    + (s.stale ? ` <span class="pill warn">stale</span> ${SALT_FIT_BUTTON("Fit again")}` : "");
+}
+
+async function fitSalt() {
+  if (!cur || saltFitting) return;
+  const oid = cur.evidence.object_id;
+  saltFitting = true;
+  renderSaltNote();
+  try {
+    const s = await api(`/api/object/${encodeURIComponent(oid)}/salt`, { method: "POST" });
+    if (cur?.evidence.object_id !== oid) return;
+    cur.opinions.salt = s;
+    renderOpinions();
+    if (lcMode === "sci" && s.fit?.result?.curves) setLcMode("mag");  // the fit is a difference flux
+  } catch (e) {
+    if (cur?.evidence.object_id === oid) toast(`SALT failed: ${e.message}`, 5000);
+  } finally {
+    saltFitting = false;
+    if (cur?.evidence.object_id === oid) renderLightcurve(cur.evidence);
+  }
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-salt-fit]")) return fitSalt();
+  const draw = e.target.closest("[data-draw-fit]");
+  if (draw) setFitsDrawn({ [draw.dataset.drawFit]: true });
+});
+
+function saltTraces() {
+  const s = saltFit();
+  const r = s?.fit?.result;
+  if (!r?.curves || !fitsDrawn.salt || lcMode === "sci") return [];
+  const toY = (v) => lcMode === "flux" ? v : v > 0 ? 31.4 - 2.5 * Math.log10(v) : null;
+  return Object.entries(r.curves).map(([band, c]) => ({
+    x: c.mjd, y: c.flux.map(toY), mode: "lines", type: "scatter", hoverinfo: "skip", showlegend: false,
+    name: `SALT3 ${band}`, line: { color: seldonBandColor(band), width: 1.5, dash: "dashdot" }, opacity: 0.85, meta: "fit",
+  }));
 }
 
 // Sherlock's contextual class from Lasair, shared by everyone; fetched with the labeler's own token

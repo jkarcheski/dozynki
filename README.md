@@ -15,8 +15,8 @@ Current pages:
 - **[Similar](#similar-objects)** – a map of objects by their features, and any object's nearest neighbors.
 - **[Compare](#compare-labels-against-brokers-and-each-other)** – confusion matrices between labelers and
   ALeRCE's classifiers.
-- **[Daily](#daily-reports)** – every morning, last night through your saved filters, a watchlist recheck and
-  ALeRCE's new high-probability supernovae, in one report ("12 new objects to vet"), in the app and by email.
+- **[Jobs](#jobs-daily-reports)** – jobs that run every morning on last night: your saved filters, a watchlist recheck
+  and ALeRCE's new high-probability supernovae, in one daily report ("12 new objects to vet"), in the app and on Slack.
 
 ## Setup
 
@@ -55,8 +55,10 @@ cp .env.example .env    # add Babamul token (optional) and your labeler name
    class probabilities in a table, and draws the fit you pick (dashed; dotted for its 30-day forecast; shaded,
    its 68% uncertainty band) in the Diff mag and Diff flux views. The light curve opens in Diff mag; LSST sci mag is a click (or `f`) away.
 
-   **Sources** (next to Blind mode) switches outside sources off for you: YSE PZ, the archival light
-   curves, each broker (ALeRCE, Fink, Lasair, Babamul, SELDON) and each crossmatch catalog. A switched-off source is
+   **Sources & fits** (next to Blind mode) switches outside sources and model fits off for you: YSE PZ, the
+   archival light curves, each broker (ALeRCE, Fink, Lasair, Babamul), each fit (SELDON, SALT3) and each
+   crossmatch catalog. It also picks which fits the light curve draws (SELDON, its 68% band, SALT3), as do the
+   SELDON / SALT buttons above the light curve; fits never set the plot's zoom, the points do. A switched-off source is
    neither fetched for you nor shown to you, so a slow or unreachable one stops holding up your objects. Others
    still get it: a catalog you skip is filled in when someone who has it on opens the object, unless it has
    been labeled (its crossmatch then stays the evidence it was labeled with).
@@ -215,6 +217,18 @@ Mind that:
   blind mode). The model starts in about 6 s the first time, then takes under a second a fit. Fits are cached
   for you (they include your YSE PZ photometry); a fit whose light curve has grown since is marked stale, and
   **Fit again** redoes only those.
+- Fits are kept per model version (`SELDON_VERSION` in `.env`; default the checkpoint's folder/name), so a new
+  model's fits sit beside the old ones, and each version is its own source on the compare page.
+  `python -m dozynki.seldon_batch` fits every object you labeled transient (or "could also be"), from the cache.
+
+### SALT3
+
+**Fit SALT** fits the SALT3 SN Ia template (`brokers/salt.py`, [sncosmo](https://sncosmo.readthedocs.io)) to the
+points SELDON's "all together" fit gets, in the filters sncosmo has, at TNS's redshift when TNS has one (else z is
+fitted between 0.01 and 0.8). Only points within −20 to +50 rest-frame days of peak count. It runs in-process in
+about 0.1 s (median over 150 of the labeled transients; 90% under 0.4 s); sncosmo's model and filter curves are
+downloaded once into `data/sncosmo`. A χ²/dof well above 1 or a parameter on its bound (marked) means the light
+curve isn't a normal SN Ia. Cached per labeler, stale when the light curve or TNS's redshift changes; drawn dash-dot.
 
 ## Filter lab: filter out the noise
 
@@ -314,6 +328,11 @@ at 5σ, and never weighted or fit to labels, so "similar" means close in these f
 Toggle feature groups in the header; broker scores (reliability, drb, SCIMMA tag), sky position and archival
 history are off by default.
 
+**Map: SELDON latent** places every object SELDON has fitted by its latent vector instead (the encoder's posterior
+mean, 6 numbers for v1-epoch1086; each standardized), as a UMAP (neighborhoods kept, distances between clusters
+not) or a PCA (axes listed as mixes of latent dimensions). Nearest neighbors are then nearest in the latent, and
+points can be colored by SELDON's class. Most fitted objects aren't in the random sample: pick "everything queued".
+
 - **Host galaxy** (catalog context): the Legacy Survey host's photo-z, r magnitude and half-light radius.
   Legacy Survey's −99 photo-z placeholder and photo-z intervals wider than 1 count as missing, as do
   magnitudes fainter than 25 (noise: DR10 reaches about 24.5 in r).
@@ -363,9 +382,9 @@ objects are left out and counted). Nothing is stored. Code lives in `dozynki/com
 - Blind vs latest for the same labeler shows how much revealing broker opinions shifted your labels.
 - Like the filter lab, only the uniform random sample is used unless the "objects" picker says otherwise (everything queued, or an object list).
 
-## Daily reports
+## Jobs: daily reports
 
-`http://127.0.0.1:8765/daily` (or the "Jobs" tab) sets up jobs that run every day at a time you pick, on last
+The "Jobs" tab (`http://127.0.0.1:8765/daily`) sets up jobs that run every day at a time you pick, on last
 night: the latest Rubin night that has ended (dayObs D once it is past 11:00 UTC on D+1). Each run is one report
 whose headline counts what is new to vet, e.g. "12 new objects to vet" or "LSST produced no new alerts last night
 (2026-11-02)". The report shows on the Jobs page and the Home page, the tab shows how many reports you haven't
@@ -374,13 +393,13 @@ which are private information. For Slack, each labeler pastes their channel's in
 the key that encrypts YSE PZ passwords and never sent back to the page (`DOZYNKI_SLACK_WEBHOOK` in `.env`,
 `handle=<webhook URL>`, still works for a labeler who hasn't). A report on Slack shows your DOZYNKI handle (it
 names your ALeRCE SN list), and the Jobs page says so next to the Slack option. "Send to
-Slack" posts any finished report again. Guests have no daily jobs.
+Slack" posts any finished report again. Guests have no jobs.
 
 The Jobs card puts the time and Slack first, then your jobs, one line each; "Add a job" asks what kind of
 job to run and shows only that kind's options (`JOBS` in `static/daily.js`).
 
 **When a job can't run** (a broker down, the server stopped mid-run), a pop-up on every page lists what failed,
-with "Rerun failed jobs": only those run again, now, into the same report (not emailed or posted again), and the
+with "Rerun failed jobs": only those run again, now, into the same report (not posted to Slack again), and the
 pop-up says how it went. "Dismiss" hides it for that report; failed reports on the Jobs page have the same button.
 
 - **Saved filters**: the night goes through each one as Filtered mode's "run the whole night" does, unless that night
