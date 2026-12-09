@@ -933,9 +933,12 @@ function renderAbsMagNote(r) {
   const pick = all.length > 1 ? ` <span class="seg">${all.map((c) => `<button class="small${c.key === r.key ? " on" : ""}" data-absmag="${c.key}"`
     + ` title="${esc(c.source)}">${esc(c.label)} ${fmt(c.z, c.spec ? 3 : 2)}</button>`).join("")}</span>` : "";
   const range = r.lo != null && r.hi != null ? ` (68%: ${fmt(r.lo, 3)}–${fmt(r.hi, 3)})` : "";
-  el.innerHTML = `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${range}, from the ${esc(r.source)}`
+  // the short line stays visible; how the axis is made, and how far to trust it, is in the info bubble
+  const info = `<details class="info"><summary title="How the absolute magnitude is computed">i</summary><div class="info-body">`
+    + `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${range}, from the ${esc(r.source)}`
     + (r.spec ? "" : ` <b style="color:#c0392b">— not spectroscopic, so it may be unreliable</b>`)
-    + `. M = m − μ(z) + 2.5 log(1+z), flat ΛCDM (H<sub>0</sub> 70, Ω<sub>m</sub> 0.3); no K-correction beyond that and no Milky Way extinction.${pick}`;
+    + `. M = m − μ(z) + 2.5 log(1+z), flat ΛCDM (H<sub>0</sub> 70, Ω<sub>m</sub> 0.3); no K-correction beyond that and no Milky Way extinction.</div></details>`;
+  el.innerHTML = `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${r.spec ? "" : ` <span class="muted">(photo-z)</span>`}${info}${pick}`;
 }
 
 document.addEventListener("click", (e) => {
