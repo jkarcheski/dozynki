@@ -6,6 +6,7 @@ pyarrow  # Parquet downloads (bundle.py)
 numpy
 astropy
 astroquery
+pillow  # Euclid VIS cutouts as PNG (euclid.py)
 python-dotenv
 alerce>=2.3
 babamul

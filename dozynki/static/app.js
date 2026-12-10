@@ -816,6 +816,7 @@ function showObject(data, first) {
   renderAstrometry(ev);
   updateAladin(ev);
   renderXmatch(ev);
+  renderEuclid(ev);
   renderOpinions();
   renderForm();
   const dets = ev.points.filter((p) => p.kind === "detection").sort((a, b) => b.mjd - a.mjd);
@@ -1585,6 +1586,129 @@ function renderXmatch(ev) {
     xmOpen.ids[xmOpen.ids.has(b.dataset.t) ? "delete" : "add"](b.dataset.t);
     renderXmatch(ev);
   }));
+}
+
+// Euclid DR1 at the position (euclid.py): whether DR1 imaged it, its sources with photo-z and NISP redshifts,
+// and Euclid DR1 strong lenses; a source's spectrum and the VIS image are fetched only on a click.
+const EUCLID_LINES = { "Hα": 6564.6, "[N II]": 6585.3, "[S II]": 6725, "Hβ": 4862.7, "[O III]": 5008.2, "He I": 10833, "Paβ": 12821.6, "Paγ": 10941.1 };
+let euclidSpec = { object: null, source: null };
+
+// a NISP redshift far outside the photo-z's 70% interval: probably a wrong line, or a different object
+function euclidZClash(s) {
+  if (s.z_spec == null || !s.z_phot_70) return false;
+  const [lo, hi] = s.z_phot_70;
+  return s.z_spec < lo - 0.15 * (1 + lo) || s.z_spec > hi + 0.15 * (1 + hi);
+}
+
+function renderEuclid(ev) {
+  const el = $("#euclid"), btn = $("#euclid-image"), eu = ev.euclid;
+  btn.hidden = true;
+  if (euclidSpec.object !== ev.object_id) euclidSpec = { object: ev.object_id, source: null };
+  if (eu?.off) { el.innerHTML = `<div class="muted" style="font-size:12px">Switched off in your Sources.</div>`; return; }
+  if (!eu) { el.innerHTML = `<div class="muted" style="font-size:12px">${cur?.pending?.includes("Euclid") ? "loading…" : "not looked up"}</div>`; return; }
+  let html = "";
+  for (const l of eu.lenses || []) {
+    html += `<div><span class="pill warn" title="${esc(l.catalog)}; match radius ${fmt(l.radius_arcsec, 1)}″">Strong lens ${esc(l.name)} at ${fmt(l.sep, 1)}″</span>`
+      + ` <a target="_blank" href="${esc(l.url)}" style="font-size:12px">Lasair watchlist</a></div>`;
+  }
+  if (eu.lenses_error) html += `<div class="xm-empty err"><b>Strong-lens list:</b> ${esc(eu.lenses_error)}</div>`;
+  if (eu.error) {
+    html += `<div class="xm-empty err"><b>Euclid archive:</b> ${esc(eu.error)}</div>`;
+  } else if (!eu.covered) {
+    html += `<div class="xm-empty"><b>Not in ${esc(eu.release)}:</b> no Euclid VIS imaging at this position${(eu.lenses || []).length ? "" : "; no known Euclid strong lens either"}.</div>`;
+  } else {
+    btn.hidden = false;
+    const tiles = eu.tiles.map((t) => t.tile).join(", ");
+    html += `<div style="font-size:12px"><span class="pill ok">in ${esc(eu.release)}</span><span class="pill">tile ${esc(tiles)}</span><span class="pill">radius ${fmt(eu.radius_arcsec, 0)}″</span></div>`;
+    if (!eu.sources.length) html += `<div class="xm-empty"><b>No Euclid source within ${fmt(eu.radius_arcsec, 0)}″</b> (imaged, but nothing detected there).</div>`;
+    else {
+      const zs = (r) => r.z_spec == null ? "—"
+        : r.phz_class === "star" ? `<span class="muted" title="NISP galaxy-template redshift of a source Euclid classes as a star: not meaningful">(${fmt(r.z_spec, 3)})</span>`
+        : `<span class="${euclidZClash(r) ? "pill warn" : ""}" title="NISP best solution, probability ${fmt(r.z_spec_prob, 2)}${euclidZClash(r) ? "; far from the photo-z: likely a wrong line identification" : ""}">${fmt(r.z_spec, 3)}</span>`;
+      html += table(eu.sources, [
+        ["sep″", "sep", 1], ["class", (r) => `<span title="${esc(["catalog: " + r.survey, ...(r.also_in || []).map((c) => "also in: " + c)].join("; "))}">${esc(r.phz_class || "—")}</span>`], ["VIS", "mag_vis", 2], ["H", "mag_h", 2],
+        ["z_phot", (r) => `${fmt(r.z_phot)} ${r.z_phot_70 ? `<span class="muted">[${fmt(r.z_phot_70[0])}–${fmt(r.z_phot_70[1])}]</span>` : ""}`],
+        ["z_spec", zs],
+        ["spectrum", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
+      ], { id: "euclid" });
+    }
+  }
+  html += `<div id="euclid-spec"></div><div id="euclid-img"></div>`;
+  el.innerHTML = html;
+  el.querySelectorAll("button.xm-more").forEach((b) => (b.onclick = () => {
+    xmOpen.ids[xmOpen.ids.has(b.dataset.t) ? "delete" : "add"](b.dataset.t);
+    renderEuclid(ev);
+  }));
+  el.querySelectorAll("button.eu-spec").forEach((b) => (b.onclick = () => {
+    euclidSpec.source = euclidSpec.source === b.dataset.src ? null : b.dataset.src;
+    renderEuclid(ev);
+  }));
+  btn.onclick = () => showEuclidImage(ev);
+  const specSrc = euclidSpec.source && (eu.sources || []).find((s) => s.spectrum_id === euclidSpec.source);
+  if (specSrc) plotEuclidSpectrum(ev, specSrc);
+}
+
+function showEuclidImage(ev) {
+  const box = $("#euclid-img");
+  if (box.innerHTML) { box.innerHTML = ""; $("#euclid-image").textContent = "Show VIS image"; return; }
+  $("#euclid-image").textContent = "Hide VIS image";
+  const size = 20;
+  box.innerHTML = `<div class="hint">Fetching the VIS cutout from ESA…</div>`;
+  const img = new Image();
+  img.alt = "Euclid VIS cutout";
+  img.title = `Euclid VIS, ${size}″ across, north up, east left; crosshair at the alert position`;
+  img.style.cssText = "width:200px;height:200px;image-rendering:auto;border-radius:6px;display:block";
+  img.onload = () => {
+    if (cur?.evidence.object_id !== ev.object_id) return;
+    box.innerHTML = `<div style="position:relative;width:200px;margin-top:6px"></div><div class="hint">Euclid VIS, ${size}″ across, north up, east left.</div>`;
+    const wrap = box.firstChild;
+    wrap.appendChild(img);
+    wrap.insertAdjacentHTML("beforeend", `<svg width="200" height="200" style="position:absolute;inset:0;pointer-events:none"><g stroke="#ff5a5a" stroke-width="1.5"><line x1="100" y1="84" x2="100" y2="93"/><line x1="100" y1="107" x2="100" y2="116"/><line x1="84" y1="100" x2="93" y2="100"/><line x1="107" y1="100" x2="116" y2="100"/></g></svg>`);
+  };
+  img.onerror = () => { if (cur?.evidence.object_id === ev.object_id) box.innerHTML = `<div class="xm-empty err"><b>VIS image:</b> ESA's cutout service failed; try again later.</div>`; };
+  img.src = `/api/object/${encodeURIComponent(ev.object_id)}/euclid/cutout.png?size=${size}`;
+}
+
+async function plotEuclidSpectrum(ev, src) {
+  const box = $("#euclid-spec");
+  box.innerHTML = `<div class="hint">Fetching the NISP spectrum from ESA…</div>`;
+  let sp;
+  try {
+    sp = await api(`/api/object/${encodeURIComponent(ev.object_id)}/euclid/spectrum?source=${encodeURIComponent(src.spectrum_id)}`);
+  } catch (e) {
+    if (euclidSpec.source === src.spectrum_id) box.innerHTML = `<div class="xm-empty err"><b>Spectrum:</b> ${esc(e.message)}</div>`;
+    return;
+  }
+  if (euclidSpec.source !== src.spectrum_id || cur?.evidence.object_id !== ev.object_id) return;
+  box.innerHTML = `<div id="euclid-spec-plot" style="height:240px"></div>`;
+  const wl = sp.wavelength.map((w) => w / 1e4);
+  const upper = sp.flux.map((f, i) => f + sp.err[i]), lower = sp.flux.map((f, i) => f - sp.err[i]);
+  const css = getComputedStyle(document.body);
+  const ink = css.getPropertyValue("--ink").trim() || "#222", muted = css.getPropertyValue("--muted").trim() || "#888";
+  const traces = [
+    { x: wl.concat([...wl].reverse()), y: upper.concat([...lower].reverse()), fill: "toself", mode: "lines", line: { width: 0 },
+      fillcolor: "rgba(127,127,127,0.25)", hoverinfo: "skip", showlegend: false },
+    { x: wl, y: sp.flux, mode: "lines", line: { width: 1.2, color: ink }, name: "flux", showlegend: false,
+      hovertemplate: "%{x:.4f} µm<br>%{y:.3f}<extra></extra>" },
+  ];
+  const shapes = [], annotations = [];
+  const markLines = src.z_spec != null && src.phz_class !== "star";
+  if (markLines) {
+    const [w0, w1] = [Math.min(...wl), Math.max(...wl)];
+    for (const [name, rest] of Object.entries(EUCLID_LINES)) {
+      const x = rest * (1 + src.z_spec) / 1e4;
+      if (x < w0 || x > w1) continue;
+      shapes.push({ type: "line", x0: x, x1: x, yref: "paper", y0: 0, y1: 1, line: { color: "#d9822b", width: 1, dash: "dot" } });
+      annotations.push({ x, yref: "paper", y: 1, text: name, showarrow: false, font: { size: 10, color: "#d9822b" }, yanchor: "bottom" });
+    }
+  }
+  Plotly.newPlot("euclid-spec-plot", traces, {
+    margin: { l: 48, r: 10, t: 22, b: 36 }, paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)",
+    font: { size: 11, color: muted },
+    xaxis: { title: { text: "observed wavelength (µm)" }, gridcolor: "rgba(127,127,127,0.2)", zeroline: false },
+    yaxis: { title: { text: "10⁻¹⁶ erg/s/cm²/Å" }, gridcolor: "rgba(127,127,127,0.2)", zerolinecolor: "rgba(127,127,127,0.4)" }, shapes, annotations,
+  }, { displaylogo: false, responsive: true });
+  box.insertAdjacentHTML("beforeend", `<div class="hint">NISP red grism, source at ${fmt(src.sep, 1)}″${markLines ? `; lines marked at z<sub>spec</sub> = ${fmt(src.z_spec, 3)}` : ""}.</div>`);
 }
 
 function renderSkybot(sb) {

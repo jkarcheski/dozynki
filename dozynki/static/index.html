@@ -206,6 +206,22 @@
       </div>
       <div id="xmatch"></div>
     </div>
+    <div class="card" id="euclid-card">
+      <div class="card-head">
+        <h2>Euclid DR1 <details class="info"><summary title="What this shows">i</summary><div class="info-body">
+          Euclid sends no alerts: its data come in releases. This is ESA's DR1 (deep visible and near-infrared
+          stacks, mostly one visit per field) at the position: a quick check for whether DR1 imaged it, then, if it
+          did, the sources within the radius with their photo-z, star/galaxy/QSO class and NISP spectroscopic
+          redshift. Spectra and the VIS image are fetched only when you click.<br><br>
+          NISP's red grism (1.2–1.9 µm) measures redshifts mostly from Hα at 0.9 &lt; z &lt; 1.8, so a nearby galaxy's
+          z<sub>spec</sub> is often a wrong line identification: compare it with z<sub>phot</sub>.<br><br>
+          Strong lenses: the Euclid DR1 lens catalog (ECLIPSE, about 15,000 systems) as Lasair's public watchlist
+          publishes it, each with its own match radius. Lasair matches the same list against every LSST alert.
+        </div></details></h2>
+        <span class="zoom"><button id="euclid-image" class="small" hidden>Show VIS image</button></span>
+      </div>
+      <div id="euclid"></div>
+    </div>
     <div class="card" id="opinions-card">
       <div class="card-head"><h2>Classifiers &amp; context</h2><span id="op-state" class="muted"></span></div>
       <div id="opinions"></div>

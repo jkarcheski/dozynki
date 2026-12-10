@@ -14,6 +14,7 @@ from . import db
 SOURCES = {
     "yse": ("YSE PZ", "YSE PZ"),
     "archival": ("Archival light curves", "ZTF data releases + Pan-STARRS1 DR2"),
+    "euclid": ("Euclid", "Euclid DR1 (ESA archive) + DR1 strong lenses"),
     "alerce": ("Brokers", "ALeRCE"),
     "fink": ("Brokers", "Fink"),
     "lasair": ("Brokers", "Lasair"),
@@ -67,6 +68,8 @@ def hide(raw, keys):
             out[kind] = _OFF_DATA
     if "archival" in keys:
         out["archival"] = {"data": {"points": [], "errors": {}, "off": True}, "fetched_at": None}
+    if "euclid" in keys:
+        out["euclid"] = {"data": {"off": True}, "fetched_at": None}
     xm = (raw.get("xmatch") or {}).get("data")
     cats = keys & CATALOGS
     if xm and cats:

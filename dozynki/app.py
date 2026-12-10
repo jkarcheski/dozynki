@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from . import __version__, accounts, assemble, compare, coverage, db, details, evaluate, export, lists, needle, neighborhood, rejection, search, similar, sky, sources, tns
 from . import nights as night_progress
-from . import archival, bundle, config, daily, examples, nightrun, slack, switches
+from . import archival, bundle, config, daily, euclid, examples, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
 from .brokers import antares, fink, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
@@ -714,6 +714,39 @@ def object_archival(object_id: str, request: Request, refresh: bool = False):
     if "archival" in switches.off(_who(request)):
         raise HTTPException(409, "archival light curves are switched off in your Sources")
     return assemble.load_archival(object_id, refresh)
+
+
+def _euclid_lookup(object_id, request):
+    if not db.get_queue_item(object_id):
+        raise HTTPException(404, "not in queue")
+    if "euclid" in switches.off(_who(request)):
+        raise HTTPException(409, "Euclid is switched off in your Sources")
+    hit = db.cache_get(object_id, "euclid")
+    if not hit or not hit["data"].get("covered"):
+        raise HTTPException(404, "no Euclid DR1 imaging found at this position")
+    return hit["data"]
+
+
+@app.get("/api/object/{object_id}/euclid/spectrum")
+def object_euclid_spectrum(object_id: str, source: str, request: Request):
+    """The NISP spectrum of one of the Euclid sources the object's lookup found (euclid.spectrum), fetched from
+    ESA when the vetter asks: about a second."""
+    data = _euclid_lookup(object_id, request)
+    if not any(source == s.get("spectrum_id") for s in data.get("sources") or []):
+        raise HTTPException(404, "not a Euclid source with a spectrum near this object")
+    spec = euclid.spectrum(source)
+    if not spec:
+        raise HTTPException(404, "ESA returned no spectrum for this source")
+    return spec
+
+
+@app.get("/api/object/{object_id}/euclid/cutout.png")
+def object_euclid_cutout(object_id: str, request: Request, size: float = Query(20.0, ge=5, le=120)):
+    """A VIS image of the position from its Euclid DR1 mosaic (euclid.cutout_png): a few seconds."""
+    data = _euclid_lookup(object_id, request)
+    ant = db.cache_get(object_id, "antares")["data"]
+    png = euclid.cutout_png(data["tiles"][0]["file_path"], ant["ra"], ant["dec"], size)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.post("/api/object/{object_id}/seldon")

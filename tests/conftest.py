@@ -22,3 +22,14 @@ def _no_alerce_tns(monkeypatch):
     """Opening an object asks ALeRCE's TNS lookup when ANTARES has no match; tests never reach it unless they stub it."""
     from dozynki.brokers import alerce
     monkeypatch.setattr(alerce, "tns_matches", lambda ra, dec, dia_object_id=None: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_euclid(monkeypatch, request):
+    """The Euclid lookup asks ESA's archive and downloads Lasair's lens list: never reached in tests, which see an
+    uncovered position (test_euclid.py tests the real function with its HTTP stubbed)."""
+    if request.module.__name__.endswith("test_euclid"):
+        return
+    from dozynki import euclid
+    monkeypatch.setattr(euclid, "lookup", lambda ra, dec: {"release": "DR1", "radius_arcsec": 5.0, "covered": False,
+                                                           "tiles": [], "sources": [], "lenses": [], "error": None})

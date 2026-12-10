@@ -322,7 +322,7 @@ def test_quick_shows_the_light_curve_before_the_rest(stubbed):
     took = time.perf_counter() - t0
     print(f"\nquick open {took:.3f} s")
     assert took == pytest.approx(DELAY["locus"] + 2 * DELAY["thumbs"], abs=SLACK)
-    assert pending == ["ALeRCE", "Fink", "Babamul", "crossmatch", "YSE PZ"]
+    assert pending == ["ALeRCE", "Fink", "Babamul", "crossmatch", "Euclid", "YSE PZ"]
     ev = assemble.evidence(oid, raw)
     assert len(ev["points"]) == 500 and ev["thumbs"] and ev["xmatch"] is None
     assemble.opinions(raw)  # blind mode off shows opinions straight away: they must build from the partial data

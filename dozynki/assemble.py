@@ -9,7 +9,7 @@ from pathlib import Path
 
 import requests
 
-from . import archival, config, crossmatch, db, switches
+from . import archival, config, crossmatch, db, euclid, switches
 from .brokers import alerce, antares, babamul_client, fink, lasair, salt, seldon, yse
 
 # Per-point fields that are classifier / ML outputs rather than measurements.
@@ -87,6 +87,7 @@ def load(object_id, refresh=False, off=frozenset()):
             "fink": lambda: _cached(object_id, "fink", lambda: _fink(object_id), refresh),
             "babamul": lambda: _cached(object_id, "babamul", lambda: babamul_client.fetch(object_id), refresh),
             "xmatch": lambda: _xmatch(object_id, ant, off & switches.CATALOGS, refresh),
+            "euclid": lambda: _euclid(object_id, ant, refresh),
         }  # the archival search and SELDON run only when asked for (load_archival, load_seldon)
         with ThreadPoolExecutor(max_workers=len(fetches)) as pool:
             for j in [pool.submit(fetch) for kind, fetch in fetches.items() if kind not in off]:
@@ -96,6 +97,16 @@ def load(object_id, refresh=False, off=frozenset()):
             _inflight.pop(object_id, None)
         ev.set()
     return _gather(object_id)
+
+
+def _euclid(object_id, ant, refresh):
+    """Euclid DR1 and the strong-lens list at the position (euclid.lookup, which never raises). A lookup the
+    archive failed is tried again once the failure is older than euclid.DOWN_SECONDS."""
+    hit = db.cache_get(object_id, "euclid")
+    if hit and not refresh and hit["data"].get("error"):
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(hit["fetched_at"])
+        refresh = age.total_seconds() > euclid.DOWN_SECONDS
+    return _cached(object_id, "euclid", lambda: euclid.lookup(ant["ra"], ant["dec"]), refresh)
 
 
 def _xmatch(object_id, ant, skip, refresh):
@@ -456,7 +467,8 @@ def load_antares(object_id):
 
 
 # what load() fetches after ANTARES, as the vetter names them while they're still coming
-SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "crossmatch"}
+SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "crossmatch",
+        "euclid": "Euclid"}
 
 
 def quick(object_id, labeler):
@@ -483,7 +495,8 @@ def quick(object_id, labeler):
 
 def _gather(object_id):
     return {kind: db.cache_get(object_id, kind)
-            for kind in ("antares", "alerce", "fink", "lasair", "babamul", "xmatch", "archival", "skybot", "positions")}
+            for kind in ("antares", "alerce", "fink", "lasair", "babamul", "xmatch", "archival", "skybot",
+                         "positions", "euclid")}
 
 
 def fill_missing_xmatch(object_id):
@@ -646,6 +659,8 @@ def evidence(object_id, raw):
         # ZTF data releases and Pan-STARRS1 DR2 at the position (archival.py): total magnitudes
         # (searched only when asked for: "not_searched" until then; after a label only "summary" numbers per band)
         "archival": (raw.get("archival") or {}).get("data") or {"points": [], "errors": {}, "not_searched": True},
+        # Euclid DR1 sources near the position, with photo-z and NISP redshifts, and strong lenses (euclid.py)
+        "euclid": (raw.get("euclid") or {}).get("data"),
         "fetched_at": {k: (v or {}).get("fetched_at") for k, v in raw.items()},
     }
 
