@@ -1179,6 +1179,13 @@ function srcClass(cat, r) {
   }
   if (cat === "simbad") return { ...simbadClass(r.otype), why: `SIMBAD ${r.otype} at ${at}` };
   if (cat === "ned") return { ...nedClass(r.type), why: `NED ${r.type} at ${at}` };
+  if (cat === "euclid") {
+    // PHZ's star/galaxy/QSO class, sure when MER's point-like probability agrees with it
+    const cls = { star: "star", galaxy: "galaxy", QSO: "agn" }[r.phz_class] || "other";
+    const p = r.point_like_prob;
+    const sure = p != null && ((cls === "star" && p > 0.9) || (cls === "galaxy" && p < 0.1) || (cls === "agn" && p > 0.9));
+    return { cls, sure, why: `Euclid ${r.phz_class || "mixed/undecided"} at ${at}${p != null ? `, point-like probability ${fmt(p, 2)}` : ""}` };
+  }
   return { cls: "other", sure: false, why: `${cat} at ${at}` };
 }
 
@@ -1627,11 +1634,15 @@ function renderEuclid(ev) {
     else {
       html += heading(imgBtn) + lensHtml;
       const zs = (r) => r.z_spec == null ? "—"
-        : r.phz_class === "star" ? `<span class="muted" title="NISP galaxy-template redshift of a source Euclid classes as a star: not meaningful">(${fmt(r.z_spec, 3)})</span>`
-        : `<span class="${euclidZClash(r) ? "pill warn" : ""}" title="NISP best solution, probability ${fmt(r.z_spec_prob, 2)}${euclidZClash(r) ? "; far from the photo-z: likely a wrong line identification" : ""}">${fmt(r.z_spec, 3)}</span>`;
+        : r.phz_class === "star" ? `<span class="muted" title="NISP galaxy-template redshift of a source Euclid classes as a star: not meaningful">(${fmt(r.z_spec, 4)})</span>`
+        : `<span class="${euclidZClash(r) ? "pill warn" : ""}" title="NISP best solution, probability ${fmt(r.z_spec_prob, 2)}${euclidZClash(r) ? "; far from the photo-z: likely a wrong line identification" : ""}">${fmt(r.z_spec, 4)}</span>`;
+      // the Host candidates table's order: class, id, type (here the DR1 catalog), sep, magnitudes, z_phot, z_spec
       html += table(eu.sources, [
-        ["sep″", "sep", 1], ["class", (r) => `<span title="${esc(["catalog: " + r.survey, ...(r.also_in || []).map((c) => "also in: " + c)].join("; "))}">${esc(r.phz_class || "—")}</span>`], ["VIS", "mag_vis", 2], ["H", "mag_h", 2],
-        ["z_phot", (r) => `${fmt(r.z_phot)} ${r.z_phot_70 ? `<span class="muted">[${fmt(r.z_phot_70[0])}–${fmt(r.z_phot_70[1])}]</span>` : ""}`],
+        ["class", (r) => classChip(srcClass("euclid", r))],
+        ["object_id", (r) => `<span title="${esc(r.object_id)}">${esc(String(r.object_id).slice(-7))}</span>`],
+        ["type", (r) => `<span title="${esc(["DR1 catalog: " + r.survey, ...(r.also_in || []).map((c) => "also in: " + c)].join("; "))}">${esc(r.survey)}${r.also_in ? "+" : ""}</span>`],
+        ["sep″", "sep", 1], ["VIS", "mag_vis", 2], ["H", "mag_h", 2],
+        ["z_phot", (r) => `${fmt(r.z_phot)} <span class="muted">[${fmt(r.z_phot_70?.[0])}–${fmt(r.z_phot_70?.[1])}]</span>`],
         ["z_spec", zs],
         ["spec", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
       ], { id: "euclid" });
