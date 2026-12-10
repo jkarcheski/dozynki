@@ -1244,6 +1244,25 @@ function archivalOverlay(arch, scale, c) {
   return svg;
 }
 
+// Euclid DR1 sources on the field (euclid.py) as triangles in their class color (here and in Aladin), dashed when unsure like the rest,
+// and any Euclid strong lens as a dashed orange circle of its match radius
+function euclidOverlay(eu, scale, dash) {
+  if (!eu || eu.off) return "";
+  let svg = "";
+  for (const s of eu.sources || []) {
+    const [x, y] = toPx(s.d_east, s.d_north), c = srcClass("euclid", s);
+    const z = s.z_spec != null && s.phz_class !== "star" ? ` z_spec=${fmt(s.z_spec, 3)}` : "";
+    svg += `<path d="M${x} ${y - 6}l5.5 9.5h-11z" fill="none" stroke="${SRC_CLASSES[c.cls].color}" stroke-width="1.4" ${dash(c)}>`
+      + `<title>Euclid ${esc(s.survey)} ${esc(String(s.object_id).slice(-7))} VIS=${fmt(s.mag_vis)} z_phot=${fmt(s.z_phot)}${z}: ${esc(c.why)}</title></path>`;
+  }
+  for (const l of eu.lenses || []) {
+    if (l.d_east == null) continue;  // looked up before lens offsets were kept
+    const [x, y] = toPx(l.d_east, l.d_north);
+    svg += `<circle cx="${x}" cy="${y}" r="${Math.max(l.radius_arcsec * scale, 6)}" fill="none" stroke="#ff8c1a" stroke-width="1.6" stroke-dasharray="6 3"><title>Euclid strong lens ${esc(l.name)}, match radius ${fmt(l.radius_arcsec, 1)}″</title></circle>`;
+  }
+  return svg;
+}
+
 function renderField(ev) {
   const xm = ev.xmatch || {};
   const pixscale = (fieldFov / LS_SIZE).toFixed(4);
@@ -1286,6 +1305,7 @@ function renderField(ev) {
     const [x, y] = toPx(g.d_east, g.d_north);
     svg += `<path d="M${x - 6} ${y}h12M${x} ${y - 6}v12" stroke="${SRC_CLASSES.star.color}" stroke-width="${g.likely_star ? 2 : 1.2}" stroke-opacity="${g.likely_star ? 1 : 0.6}"><title>Gaia G=${fmt(g.Gmag)} plxSNR=${fmt(g.plx_snr, 1)} pmSNR=${fmt(g.pm_snr, 1)}</title></path>`;
   }
+  svg += euclidOverlay(ev.euclid, scale, dash);
   const c = FIELD_PX / 2;
   svg += archivalOverlay(ev.archival, scale, c);
   if (xm.radius_arcsec && xm.radius_arcsec * scale < FIELD_PX * 0.7) {
@@ -1302,7 +1322,8 @@ function renderField(ev) {
     ${Object.values(SRC_CLASSES).map((k) => `<div><i style="border-color:${k.color}"></i>${k.label}</div>`).join("")}
     ${ev.archival && !ev.archival.off ? `<div><i style="border-color:${ARCHIVAL_COLOR};border-style:dashed"></i>archival search (× ZTF DR, + PS1 source)</div>` : ""}
     <div><i style="border-color:var(--muted);border-style:dashed"></i>dashed = uncertain</div>
-    <div>○ LS (ellipse = half-light) · ◇ SIMBAD/NED/Milliquas · + Gaia (bold = sig. plx/pm)</div>`;
+    ${(ev.euclid?.lenses || []).some((l) => l.d_east != null) ? `<div><i style="border-color:#ff8c1a;border-style:dashed"></i>Euclid strong lens</div>` : ""}
+    <div>○ LS (ellipse = half-light) · ◇ SIMBAD/NED/Milliquas · + Gaia (bold = sig. plx/pm)${(ev.euclid?.sources || []).length ? " · △ Euclid DR1" : ""}</div>`;
 }
 
 // ---------- detection offsets (ANTARES-style polar plot) ----------
@@ -1443,6 +1464,13 @@ async function updateAladin(ev) {
     mk(`SIMBAD/NED/Milliquas: ${cls.label}`, cls.color, "rhomb", lit.filter((o) => o.c.cls === k && ra(o.r) !== undefined)
       .map(({ r, c }) => A.source(ra(r), dec(r), { name: c.why, class: label(c) })));
   }
+  const eu = ev.euclid && !ev.euclid.off ? ev.euclid : {};
+  for (const [k, cls] of Object.entries(SRC_CLASSES)) {
+    mk(`Euclid DR1: ${cls.label}`, cls.color, "triangle", (eu.sources || []).map((s) => ({ s, c: srcClass("euclid", s) })).filter((o) => o.c.cls === k)
+      .map(({ s, c }) => A.source(s.ra, s.dec, { name: `Euclid ${s.survey} ${s.object_id}`, class: `${cls.label}${c.sure || k === "other" ? "" : "?"}`, why: c.why,
+        VIS: fmt(s.mag_vis), H: fmt(s.mag_h), z_phot: fmt(s.z_phot), z_spec: s.z_spec != null && s.phz_class !== "star" ? fmt(s.z_spec, 4) : "—" })));
+  }
+  mk("Euclid strong lenses", "#ff8c1a", "circle", (eu.lenses || []).filter((l) => l.ra != null).map((l) => A.source(l.ra, l.dec, { name: l.name, match_radius: `${l.radius_arcsec}″` })));
   mk("Gaia DR3", SRC_CLASSES.star.color, "plus", (xm.gaia || []).map((g) => A.source(g.RA_ICRS, g.DE_ICRS, { name: "Gaia", G: fmt(g.Gmag), plx_snr: fmt(g.plx_snr, 1), pm_snr: fmt(g.pm_snr, 1) })));
   const host = ls.find((s) => String(s.ls_id) === chosen);
   if (host) mk("your host", "#ffd200", "square", [A.source(host.ra, host.dec, { name: "host", ls_id: String(host.ls_id) })]);

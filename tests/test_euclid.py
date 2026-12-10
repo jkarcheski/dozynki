@@ -66,7 +66,9 @@ def test_covered_position_joins_details_by_object_id(tap):
     assert s["phz_class"] == "galaxy" and s["z_phot"] == 0.06 and s["z_phot_70"] == [0.03, 0.08]
     assert s["z_spec"] == 1.3766 and s["has_spectrum"] is True
     assert s["mag_vis"] == pytest.approx(23.9 - 2.5 * np.log10(1250.4), abs=1e-3) and s["semimajor_arcsec"] == 2.0
-    assert out["lenses"][0]["name"] == "EUCL-DR1-L000001" and out["lenses"][0]["sep"] == pytest.approx(0.45, abs=0.01)
+    [lens] = out["lenses"]
+    assert lens["name"] == "EUCL-DR1-L000001" and lens["sep"] == pytest.approx(0.45, abs=0.01)
+    assert lens["d_east"] == pytest.approx(0.45, abs=0.01) and lens["d_north"] == 0.0
     assert not any("JOIN" in q.upper() for q in asked)  # ESA times out on the joined query
 
 

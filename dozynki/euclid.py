@@ -279,6 +279,7 @@ def lenses(ra, dec):
         n = (r.dec - dec) * 3600
         sep = math.hypot(e, n)
         if sep <= r.radius_arcsec:
-            out.append({"name": r.name, "sep": round(sep, 2), "radius_arcsec": float(r.radius_arcsec),
+            out.append({"name": r.name, "ra": float(r.ra), "dec": float(r.dec), "sep": round(sep, 2),
+                        "d_east": round(e, 2), "d_north": round(n, 2), "radius_arcsec": float(r.radius_arcsec),
                         "catalog": "Euclid DR1 strong lenses (ECLIPSE, via Lasair)", "url": LENSES_PAGE})
     return sorted(out, key=lambda x: x["sep"])
