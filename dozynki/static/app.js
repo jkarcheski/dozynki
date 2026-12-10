@@ -1591,7 +1591,8 @@ function renderXmatch(ev) {
 // Euclid DR1 at the position (euclid.py): whether DR1 imaged it, its sources with photo-z and NISP redshifts,
 // and Euclid DR1 strong lenses; a source's spectrum and the VIS image are fetched only on a click.
 const EUCLID_LINES = { "Hα": 6564.6, "[N II]": 6585.3, "[S II]": 6725, "Hβ": 4862.7, "[O III]": 5008.2, "He I": 10833, "Paβ": 12821.6, "Paγ": 10941.1 };
-let euclidSpec = { object: null, source: null };
+let euclidSpec = { object: null, source: null, image: false, spectra: {} };
+const EUCLID_INFO = `Euclid sends no alerts: its data come in releases. This is ESA's DR1 (deep visible and near-infrared stacks, mostly one visit per field) at the position: a quick check for whether DR1 imaged it, then, if it did, the sources within the radius with their photo-z, star/galaxy/QSO class and NISP spectroscopic redshift. Spectra and the VIS image are fetched only when you click.<br><br> NISP's red grism (1.2–1.9 µm) measures redshifts mostly from Hα at 0.9 &lt; z &lt; 1.8, so a nearby galaxy's z<sub>spec</sub> is often a wrong line identification: compare it with z<sub>phot</sub>.<br><br> Strong lenses: the Euclid DR1 lens catalog (ECLIPSE, about 15,000 systems) as Lasair's public watchlist publishes it, each with its own match radius. Lasair matches the same list against every LSST alert.`;
 
 // a NISP redshift far outside the photo-z's 70% interval: probably a wrong line, or a different object
 function euclidZClash(s) {
@@ -1601,27 +1602,30 @@ function euclidZClash(s) {
 }
 
 function renderEuclid(ev) {
-  const el = $("#euclid"), btn = $("#euclid-image"), eu = ev.euclid;
-  btn.hidden = true;
-  if (euclidSpec.object !== ev.object_id) euclidSpec = { object: ev.object_id, source: null };
-  if (eu?.off) { el.innerHTML = `<div class="muted" style="font-size:12px">Switched off in your Sources.</div>`; return; }
-  if (!eu) { el.innerHTML = `<div class="muted" style="font-size:12px">${cur?.pending?.includes("Euclid") ? "loading…" : "not looked up"}</div>`; return; }
-  let html = "";
+  // a section of the Independent crossmatch card, after the catalogs: a heading and table when DR1 has sources
+  // here, otherwise one line like the crossmatch's "None within" lines
+  const el = $("#euclid"), eu = ev.euclid;
+  if (euclidSpec.object !== ev.object_id) euclidSpec = { object: ev.object_id, source: null, image: false, spectra: {} };
+  const line = (html, cls = "") => `<div class="xm-empty ${cls}">${html}</div>`;
+  if (eu?.off) { el.innerHTML = line(`<b>Switched off</b> (Sources): Euclid DR1`, "muted"); return; }
+  if (!eu) { el.innerHTML = line(`<b>Euclid DR1:</b> ${cur?.pending?.includes("Euclid") ? "loading…" : "not looked up"}`); return; }
+  const heading = (extra = "") => `<h3>Euclid ${esc(eu.release)} ${info(EUCLID_INFO)}${extra}</h3>`;
+  let html = "", lensHtml = "";
   for (const l of eu.lenses || []) {
-    html += `<div><span class="pill warn" title="${esc(l.catalog)}; match radius ${fmt(l.radius_arcsec, 1)}″">Strong lens ${esc(l.name)} at ${fmt(l.sep, 1)}″</span>`
+    lensHtml += `<div><span class="pill warn" title="${esc(l.catalog)}; match radius ${fmt(l.radius_arcsec, 1)}″">Strong lens ${esc(l.name)} at ${fmt(l.sep, 1)}″</span>`
       + ` <a target="_blank" href="${esc(l.url)}" style="font-size:12px">Lasair watchlist</a></div>`;
   }
-  if (eu.lenses_error) html += `<div class="xm-empty err"><b>Strong-lens list:</b> ${esc(eu.lenses_error)}</div>`;
+  if (eu.lenses_error) html += line(`<b>Euclid strong-lens list:</b> ${esc(eu.lenses_error)}`, "err");
   if (eu.error) {
-    html += `<div class="xm-empty err"><b>Euclid archive:</b> ${esc(eu.error)}</div>`;
+    html += line(`<b>Euclid ${esc(eu.release)}:</b> ${esc(eu.error)}`, "err") + lensHtml;
   } else if (!eu.covered) {
-    html += `<div class="xm-empty"><b>Not in ${esc(eu.release)}:</b> no Euclid VIS imaging at this position${(eu.lenses || []).length ? "" : "; no known Euclid strong lens either"}.</div>`;
+    html += line(`<b>Euclid ${esc(eu.release)}:</b> not imaged here${(eu.lenses || []).length ? "" : "; no known Euclid strong lens"} ${info(EUCLID_INFO)}`) + lensHtml;
   } else {
-    btn.hidden = false;
     const tiles = eu.tiles.map((t) => t.tile).join(", ");
-    html += `<div style="font-size:12px"><span class="pill ok">in ${esc(eu.release)}</span><span class="pill">tile ${esc(tiles)}</span><span class="pill">radius ${fmt(eu.radius_arcsec, 0)}″</span></div>`;
-    if (!eu.sources.length) html += `<div class="xm-empty"><b>No Euclid source within ${fmt(eu.radius_arcsec, 0)}″</b> (imaged, but nothing detected there).</div>`;
+    const imgBtn = ` <button id="euclid-image" class="small" style="text-transform:none;letter-spacing:0" title="Euclid VIS cutout of the position from DR1 tile ${esc(tiles)}">${euclidSpec.image ? "hide VIS image" : "VIS image"}</button>`;
+    if (!eu.sources.length) html += line(`<b>Euclid ${esc(eu.release)}:</b> imaged (tile ${esc(tiles)}), no source within ${fmt(eu.radius_arcsec, 0)}″ ${info(EUCLID_INFO)}${imgBtn}`) + lensHtml;
     else {
+      html += heading(imgBtn) + lensHtml;
       const zs = (r) => r.z_spec == null ? "—"
         : r.phz_class === "star" ? `<span class="muted" title="NISP galaxy-template redshift of a source Euclid classes as a star: not meaningful">(${fmt(r.z_spec, 3)})</span>`
         : `<span class="${euclidZClash(r) ? "pill warn" : ""}" title="NISP best solution, probability ${fmt(r.z_spec_prob, 2)}${euclidZClash(r) ? "; far from the photo-z: likely a wrong line identification" : ""}">${fmt(r.z_spec, 3)}</span>`;
@@ -1629,7 +1633,7 @@ function renderEuclid(ev) {
         ["sep″", "sep", 1], ["class", (r) => `<span title="${esc(["catalog: " + r.survey, ...(r.also_in || []).map((c) => "also in: " + c)].join("; "))}">${esc(r.phz_class || "—")}</span>`], ["VIS", "mag_vis", 2], ["H", "mag_h", 2],
         ["z_phot", (r) => `${fmt(r.z_phot)} ${r.z_phot_70 ? `<span class="muted">[${fmt(r.z_phot_70[0])}–${fmt(r.z_phot_70[1])}]</span>` : ""}`],
         ["z_spec", zs],
-        ["spectrum", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
+        ["spec", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
       ], { id: "euclid" });
     }
   }
@@ -1643,15 +1647,15 @@ function renderEuclid(ev) {
     euclidSpec.source = euclidSpec.source === b.dataset.src ? null : b.dataset.src;
     renderEuclid(ev);
   }));
-  btn.onclick = () => showEuclidImage(ev);
+  const btn = $("#euclid-image");
+  if (btn) btn.onclick = () => { euclidSpec.image = !euclidSpec.image; renderEuclid(ev); };
+  if (euclidSpec.image && btn) showEuclidImage(ev);
   const specSrc = euclidSpec.source && (eu.sources || []).find((s) => s.spectrum_id === euclidSpec.source);
   if (specSrc) plotEuclidSpectrum(ev, specSrc);
 }
 
 function showEuclidImage(ev) {
   const box = $("#euclid-img");
-  if (box.innerHTML) { box.innerHTML = ""; $("#euclid-image").textContent = "Show VIS image"; return; }
-  $("#euclid-image").textContent = "Hide VIS image";
   const size = 20;
   box.innerHTML = `<div class="hint">Fetching the VIS cutout from ESA…</div>`;
   const img = new Image();
@@ -1674,7 +1678,7 @@ async function plotEuclidSpectrum(ev, src) {
   box.innerHTML = `<div class="hint">Fetching the NISP spectrum from ESA…</div>`;
   let sp;
   try {
-    sp = await api(`/api/object/${encodeURIComponent(ev.object_id)}/euclid/spectrum?source=${encodeURIComponent(src.spectrum_id)}`);
+    sp = euclidSpec.spectra[src.spectrum_id] ||= await api(`/api/object/${encodeURIComponent(ev.object_id)}/euclid/spectrum?source=${encodeURIComponent(src.spectrum_id)}`);
   } catch (e) {
     if (euclidSpec.source === src.spectrum_id) box.innerHTML = `<div class="xm-empty err"><b>Spectrum:</b> ${esc(e.message)}</div>`;
     return;
