@@ -866,10 +866,14 @@ function drawnKind(p) {
 
 // ---------- absolute magnitude, on the light curve's right axis ----------
 // The redshift it uses, best first: the transient's spectroscopic one (TNS, then YSE PZ), its host's spectroscopic one
-// (TNS, then Legacy Survey), and last the host's Legacy Survey photo-z, flagged as possibly unreliable. TNS and YSE PZ
+// (TNS, then Legacy Survey, then Euclid's NISP), and last the host's photo-z (Legacy Survey, then Euclid), flagged as
+// possibly unreliable. The Euclid host is the Euclid source marked in the crossmatch card, else the one within
+// EUCLID_HOST_ARCSEC of the Legacy Survey host, or of the alert when there is no Legacy Survey host; Euclid's NISP z counts only when sure and close to its photo-z
+// (euclidZClash), since it is often a wrong line identification. TNS and YSE PZ
 // are opinions, so they count only once revealed. The host is the one picked, else the best-ranked candidate if it's
 // within AUTO_HOST_MAX_DDLR light radii. Flat LambdaCDM (H0 70, Om 0.3); M = m - mu(z) + 2.5 log10(1+z), the
 // K-correction of a flat-in-f_nu spectrum, and no Milky Way extinction correction.
+const EUCLID_HOST_ARCSEC = 1.0, EUCLID_SPEC_MIN_PROB = 0.99;
 const AUTO_HOST_MAX_DDLR = 4, H0 = 70, OMEGA_M = 0.3, C_KMS = 299792.458;
 const posZ = (v) => { const z = v === null || v === undefined || v === "" ? NaN : Number(v); return Number.isFinite(z) && z > 0 ? z : null; };
 
@@ -879,6 +883,29 @@ function distanceModulus(z) {
   for (let i = 1; i < n; i++) sum += (i % 2 ? 4 : 2) * inv(i * h);
   const dl = (1 + z) * (C_KMS / H0) * (h / 3) * sum; // Mpc
   return 5 * Math.log10(dl) + 25;
+}
+
+// The Euclid source standing for the host (see above), or null: never one Euclid classes as a star.
+function euclidHost(host) {
+  const eu = cur?.evidence?.euclid;
+  if (!eu || eu.off || !(eu.sources || []).length || form.host?.hostless) return null;
+  const galaxy = (s) => s.phz_class !== "star";
+  if (euclidSpec.object === cur.evidence.object_id && euclidSpec.picked) {
+    const s = eu.sources.find((x) => x.object_id === euclidSpec.picked);
+    return s && galaxy(s) ? { s, why: "marked" } : null;
+  }
+  if (!host || host.ra == null) {
+    // no Legacy Survey host: Euclid, much deeper, may still see a galaxy right under the alert
+    const under = eu.sources.filter(galaxy).filter((x) => x.sep <= EUCLID_HOST_ARCSEC).sort((a, b) => a.sep - b.sep)[0];
+    return under ? { s: under, why: "under the alert" } : null;
+  }
+  const cosd = Math.cos((host.dec * Math.PI) / 180);
+  let best = null, bestD = EUCLID_HOST_ARCSEC;
+  for (const s of eu.sources.filter(galaxy)) {
+    const d = Math.hypot((s.ra - host.ra) * cosd, s.dec - host.dec) * 3600;
+    if (d <= bestD) { best = s; bestD = d; }
+  }
+  return best && { s: best, why: "at the host" };
 }
 
 // Every redshift the axis could use, best first; each photometric one says what kind it is (kind).
@@ -897,8 +924,13 @@ function absMagCandidates() {
   if (yseZ) out.push({ key: "yse", label: "YSE PZ", z: yseZ, spec: true, source: "YSE PZ redshift" });
   if (posZ(tns?.host_redshift)) out.push({ key: "tns_host", label: "TNS host", z: posZ(tns.host_redshift), spec: true, source: "host spec-z (TNS)" });
   if (host && posZ(host.z_spec)) out.push({ key: "host_spec", label: "host spec-z", z: posZ(host.z_spec), spec: true, source: `${hostName} spec-z` });
+  const eh = euclidHost(host), es = eh?.s, eName = es && `Euclid source ${String(es.object_id).slice(-7)} (${eh.why})`;
+  if (es && posZ(es.z_spec) && (es.z_spec_prob ?? 0) >= EUCLID_SPEC_MIN_PROB && !euclidZClash(es))
+    out.push({ key: "euclid_spec", label: "Euclid spec-z", z: posZ(es.z_spec), spec: true, source: `${eName} NISP spec-z, probability ${fmt(es.z_spec_prob, 3)}` });
   if (host && posZ(host.z_phot_median)) out.push({ key: "host_phot", label: "host photo-z", kind: "photo-z", z: posZ(host.z_phot_median),
     spec: false, source: `${hostName} photo-z`, lo: posZ(host.z_phot_l68), hi: posZ(host.z_phot_u68) });
+  if (es && posZ(es.z_phot)) out.push({ key: "euclid_phot", label: "Euclid photo-z", kind: "photo-z", z: posZ(es.z_phot), spec: false,
+    source: `${eName} photo-z`, lo: posZ(es.z_phot_70?.[0]), hi: posZ(es.z_phot_70?.[1]), interval: "70%" });
   if (posZ(sz?.z)) out.push({ key: "seldon", label: "SELDON", kind: "SELDON z", z: posZ(sz.z), spec: false,
     source: `redshift SELDON infers from its ${seldonLabel(s, sKey)} fit (trained on simulated redshifts)`, lo: posZ(sz.lo), hi: posZ(sz.hi) });
   return out;
@@ -933,7 +965,7 @@ function renderAbsMagNote(r) {
   const all = absMagCandidates();
   const pick = all.length > 1 ? ` <span class="seg">${all.map((c) => `<button class="small${c.key === r.key ? " on" : ""}" data-absmag="${c.key}"`
     + ` title="${esc(c.source)}">${esc(c.label)} ${fmt(c.z, c.spec ? 3 : 2)}</button>`).join("")}</span>` : "";
-  const range = r.lo != null && r.hi != null ? ` (68%: ${fmt(r.lo, 3)}–${fmt(r.hi, 3)})` : "";
+  const range = r.lo != null && r.hi != null ? ` (${r.interval || "68%"}: ${fmt(r.lo, 3)}–${fmt(r.hi, 3)})` : "";
   // the short line stays visible; how the axis is made, and how far to trust it, is in the info bubble
   const info = `<details class="info"><summary title="How the absolute magnitude is computed">i</summary><div class="info-body">`
     + `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${range}, from the ${esc(r.source)}`
@@ -1648,6 +1680,7 @@ function pickEuclid(ev, objectId, scroll) {
   euclidSpec.picked = euclidSpec.picked === objectId ? null : objectId;
   renderEuclid(ev);
   renderField(ev);
+  refreshAbsMag();
   const row = euclidSpec.picked && $("#euclid table[data-t=\"euclid\"] tr.chosen");
   if (row && scroll) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
