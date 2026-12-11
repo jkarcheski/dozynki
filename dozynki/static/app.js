@@ -868,8 +868,9 @@ function drawnKind(p) {
 // The redshift it uses, best first: the transient's spectroscopic one (TNS, then YSE PZ), its host's spectroscopic one
 // (TNS, then Legacy Survey, then Euclid's NISP), and last the host's photo-z (Legacy Survey, then Euclid), flagged as
 // possibly unreliable. The Euclid host is the Euclid source marked in the crossmatch card, else the one within
-// EUCLID_HOST_ARCSEC of the Legacy Survey host, or of the alert when there is no Legacy Survey host; Euclid's NISP z counts only when sure and close to its photo-z
-// (euclidZClash), since it is often a wrong line identification. TNS and YSE PZ
+// EUCLID_HOST_ARCSEC of the Legacy Survey host, or of the alert when there is no Legacy Survey host. Any spec-z comes
+// before any photo-z; Euclid's NISP z is often a wrong line identification, so when it is unsure (below
+// EUCLID_SPEC_MIN_PROB) or far from its photo-z (euclidZClash) it is still used first but marked doubtful. TNS and YSE PZ
 // are opinions, so they count only once revealed. The host is the one picked, else the best-ranked candidate if it's
 // within AUTO_HOST_MAX_DDLR light radii. Flat LambdaCDM (H0 70, Om 0.3); M = m - mu(z) + 2.5 log10(1+z), the
 // K-correction of a flat-in-f_nu spectrum, and no Milky Way extinction correction.
@@ -925,8 +926,12 @@ function absMagCandidates() {
   if (posZ(tns?.host_redshift)) out.push({ key: "tns_host", label: "TNS host", z: posZ(tns.host_redshift), spec: true, source: "host spec-z (TNS)" });
   if (host && posZ(host.z_spec)) out.push({ key: "host_spec", label: "host spec-z", z: posZ(host.z_spec), spec: true, source: `${hostName} spec-z` });
   const eh = euclidHost(host), es = eh?.s, eName = es && `Euclid source ${String(es.object_id).slice(-7)} (${eh.why})`;
-  if (es && posZ(es.z_spec) && (es.z_spec_prob ?? 0) >= EUCLID_SPEC_MIN_PROB && !euclidZClash(es))
-    out.push({ key: "euclid_spec", label: "Euclid spec-z", z: posZ(es.z_spec), spec: true, source: `${eName} NISP spec-z, probability ${fmt(es.z_spec_prob, 3)}` });
+  if (es && posZ(es.z_spec)) {
+    const doubt = [(es.z_spec_prob ?? 0) < EUCLID_SPEC_MIN_PROB ? `NISP probability only ${fmt(es.z_spec_prob, 2)}` : "",
+                   euclidZClash(es) ? `far from its photo-z ${fmt(es.z_phot)}` : ""].filter(Boolean).join("; ");
+    out.push({ key: "euclid_spec", label: `Euclid spec-z${doubt ? "?" : ""}`, z: posZ(es.z_spec), spec: true, doubt: doubt || null,
+      source: `${eName} NISP spec-z, probability ${fmt(es.z_spec_prob, 3)}${doubt ? ` (doubtful: ${doubt})` : ""}` });
+  }
   if (host && posZ(host.z_phot_median)) out.push({ key: "host_phot", label: "host photo-z", kind: "photo-z", z: posZ(host.z_phot_median),
     spec: false, source: `${hostName} photo-z`, lo: posZ(host.z_phot_l68), hi: posZ(host.z_phot_u68) });
   if (es && posZ(es.z_phot)) out.push({ key: "euclid_phot", label: "Euclid photo-z", kind: "photo-z", z: posZ(es.z_phot), spec: false,
@@ -953,8 +958,8 @@ function refreshAbsMag() {
 
 function absMagAxis(r) {
   const mu = distanceModulus(r.z) - 2.5 * Math.log10(1 + r.z);
-  const short = r.spec ? `abs mag (spec-z ${fmt(r.z, 3)})` : `abs mag (${r.kind} ${fmt(r.z, 2)}, unreliable)`;
-  const warn = r.spec ? undefined : { color: "#c0392b" };
+  const short = r.spec ? `abs mag (spec-z ${fmt(r.z, 3)}${r.doubt ? ", doubtful" : ""})` : `abs mag (${r.kind} ${fmt(r.z, 2)}, unreliable)`;
+  const warn = r.spec && !r.doubt ? undefined : { color: "#c0392b" };
   return { mu, axis: { title: { text: short, font: warn }, tickfont: warn, overlaying: "y", side: "right",
                        showgrid: false, zeroline: false, autorange: false } };
 }
@@ -969,9 +974,9 @@ function renderAbsMagNote(r) {
   // the short line stays visible; how the axis is made, and how far to trust it, is in the info bubble
   const info = `<details class="info"><summary title="How the absolute magnitude is computed">i</summary><div class="info-body">`
     + `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${range}, from the ${esc(r.source)}`
-    + (r.spec ? "" : ` <b style="color:#c0392b">— not spectroscopic, so it may be unreliable</b>`)
+    + (r.doubt ? ` <b style="color:#c0392b">— a doubtful spectroscopic redshift: ${esc(r.doubt)}</b>` : r.spec ? "" : ` <b style="color:#c0392b">— not spectroscopic, so it may be unreliable</b>`)
     + `. M = m − μ(z) + 2.5 log(1+z), flat ΛCDM (H<sub>0</sub> 70, Ω<sub>m</sub> 0.3); no K-correction beyond that and no Milky Way extinction.</div></details>`;
-  el.innerHTML = `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${r.spec ? "" : ` <span class="muted">(photo-z)</span>`}${info}${pick}`;
+  el.innerHTML = `Right axis: absolute mag at z = ${fmt(r.z, r.spec ? 4 : 3)}${r.doubt ? ` <span class="muted">(doubtful spec-z)</span>` : r.spec ? "" : ` <span class="muted">(photo-z)</span>`}${info}${pick}`;
 }
 
 document.addEventListener("click", (e) => {
