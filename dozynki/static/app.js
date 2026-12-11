@@ -1251,8 +1251,9 @@ function euclidOverlay(eu, scale, dash) {
   let svg = "";
   for (const s of eu.sources || []) {
     const [x, y] = toPx(s.d_east, s.d_north), c = srcClass("euclid", s);
+    const picked = euclidSpec.object === cur?.evidence.object_id && euclidSpec.picked === s.object_id;
     const z = s.z_spec != null && s.phz_class !== "star" ? ` z_spec=${fmt(s.z_spec, 3)}` : "";
-    svg += `<path d="M${x} ${y - 6}l5.5 9.5h-11z" fill="none" stroke="${SRC_CLASSES[c.cls].color}" stroke-width="1.4" ${dash(c)}>`
+    svg += `<path d="M${x} ${y - (picked ? 9 : 6)}l${picked ? 8 : 5.5} ${picked ? 14 : 9.5}h${picked ? -16 : -11}z" fill="${picked ? SRC_CLASSES[c.cls].color + "55" : "none"}" stroke="${picked ? "#fff" : SRC_CLASSES[c.cls].color}" stroke-width="${picked ? 2.5 : 1.4}" ${picked ? "" : dash(c)}>`
       + `<title>Euclid ${esc(s.survey)} ${esc(String(s.object_id).slice(-7))} VIS=${fmt(s.mag_vis)} z_phot=${fmt(s.z_phot)}${z}: ${esc(c.why)}</title></path>`;
   }
   for (const l of eu.lenses || []) {
@@ -1315,7 +1316,7 @@ function renderField(ev) {
   svg += `<text x="8" y="22" fill="#fff" font-size="17" font-weight="600" paint-order="stroke" stroke="#000" stroke-width="3">N↑ E←  ${fieldFov}″</text>`;
   svg += `<circle id="hover-ring" r="12" fill="none" stroke="#fff" stroke-width="1.5" visibility="hidden" pointer-events="none"/>`;
   $("#field").innerHTML = `<img src="${url}" alt="Legacy Survey cutout"><svg viewBox="0 0 ${FIELD_PX} ${FIELD_PX}">${svg}</svg>`;
-  attachHostPicker(xm);
+  attachHostPicker(xm, ev);
   $("#field-legend").innerHTML = `
     <div><i style="border-color:#0f0"></i>alert position</div>
     <div><i style="border-color:#ffd200;background:rgba(255,210,0,.3)"></i>your host</div>
@@ -1477,19 +1478,26 @@ async function updateAladin(ev) {
 }
 
 const PICK_RADIUS_PX = 30;
+const EUCLID_PICK_BIAS_PX = 4;  // an LS source this much farther than a Euclid one still wins the click
 
 // Click/hover anywhere on the field picks the nearest Legacy Survey source,
 // so tiny ellipses don't have to be hit exactly.
-function attachHostPicker(xm) {
+function attachHostPicker(xm, ev) {
   const svgEl = $("#field svg");
   const ring = $("#hover-ring");
-  const sources = (xm.legacy_survey || []).map((s) => ({ s, px: toPx(s.d_east, s.d_north) }));
+  // LS sources set the host; Euclid sources (euclidOverlay) only highlight their row in the crossmatch card.
+  // An LS source wins a near-tie, so picking a host where Euclid saw the same galaxy works as before.
+  const eu = ev?.euclid && !ev.euclid.off ? ev.euclid.sources || [] : [];
+  const sources = [
+    ...(xm.legacy_survey || []).map((s) => ({ s, px: toPx(s.d_east, s.d_north), bias: EUCLID_PICK_BIAS_PX })),
+    ...eu.map((s) => ({ s, euclid: true, px: toPx(s.d_east, s.d_north), bias: 0 })),
+  ];
   const nearest = (e) => {
     const r = svgEl.getBoundingClientRect();
     const mx = ((e.clientX - r.left) / r.width) * FIELD_PX, my = ((e.clientY - r.top) / r.height) * FIELD_PX;
     let best = null, bestD = PICK_RADIUS_PX;
     for (const o of sources) {
-      const d = Math.hypot(o.px[0] - mx, o.px[1] - my);
+      const d = Math.hypot(o.px[0] - mx, o.px[1] - my) - o.bias;
       if (d < bestD) { best = o; bestD = d; }
     }
     return best;
@@ -1498,6 +1506,11 @@ function attachHostPicker(xm) {
     const o = nearest(e);
     if (!o) { ring.setAttribute("visibility", "hidden"); $("#field-hover").innerHTML = "&nbsp;"; return; }
     ring.setAttribute("cx", o.px[0]); ring.setAttribute("cy", o.px[1]); ring.setAttribute("visibility", "visible");
+    if (o.euclid) {
+      const s = o.s, z = s.z_spec != null && s.phz_class !== "star" ? ` · z_spec ${fmt(s.z_spec, 4)}` : "";
+      $("#field-hover").innerHTML = `Euclid <b>${esc(s.phz_class || "source")}</b> (${esc(s.survey)}) · sep ${fmt(s.sep, 1)}″ · VIS ${fmt(s.mag_vis)} · z_phot ${fmt(s.z_phot)}${z} — click to ${euclidSpec.picked === s.object_id ? "unmark" : "find it in the crossmatch"}`;
+      return;
+    }
     const s = o.s, rank = (xm.host_candidates || []).findIndex((h) => String(h.ls_id) === String(s.ls_id));
     $("#field-hover").innerHTML = `${rank >= 0 ? `<b>#${rank + 1}</b> ` : ""}LS <b>${esc(s.type)}</b> · sep ${fmt(s.sep, 1)}″ · dDLR ${fmt(s.d_dlr)} · r ${fmt(s.mag_r)} · z_phot ${fmt(s.z_phot_median)}${s.z_spec ? ` · z_spec ${fmt(s.z_spec, 4)}` : ""} — click to set host`;
   };
@@ -1505,6 +1518,7 @@ function attachHostPicker(xm) {
   svgEl.onclick = (e) => {
     const o = nearest(e);
     if (!o) return;
+    if (o.euclid) { pickEuclid(ev, o.s.object_id, true); return; }
     const same = form.host && String(form.host.ls_id) === String(o.s.ls_id);
     setHost(same ? null : hostFrom(o.s)); // clicking the chosen host again clears it
   };
@@ -1626,7 +1640,17 @@ function renderXmatch(ev) {
 // Euclid DR1 at the position (euclid.py): whether DR1 imaged it, its sources with photo-z and NISP redshifts,
 // and Euclid DR1 strong lenses; a source's spectrum and the VIS image are fetched only on a click.
 const EUCLID_LINES = { "Hα": 6564.6, "[N II]": 6585.3, "[S II]": 6725, "Hβ": 4862.7, "[O III]": 5008.2, "He I": 10833, "Paβ": 12821.6, "Paγ": 10941.1 };
-let euclidSpec = { object: null, source: null, image: false, spectra: {} };
+let euclidSpec = { object: null, source: null, image: false, spectra: {}, picked: null };
+
+// mark a Euclid source (clicked on the field or in its table): its row is highlighted like a chosen host's, and its
+// triangle on the field drawn bold in white (yellow is the host's); clicking it again unmarks it. From the field, the row is scrolled into view.
+function pickEuclid(ev, objectId, scroll) {
+  euclidSpec.picked = euclidSpec.picked === objectId ? null : objectId;
+  renderEuclid(ev);
+  renderField(ev);
+  const row = euclidSpec.picked && $("#euclid table[data-t=\"euclid\"] tr.chosen");
+  if (row && scroll) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
 const EUCLID_INFO = `Euclid sends no alerts: its data come in releases. This is ESA's DR1 (deep visible and near-infrared stacks, mostly one visit per field) at the position: a quick check for whether DR1 imaged it, then, if it did, the sources within the radius with their photo-z, star/galaxy/QSO class and NISP spectroscopic redshift. Spectra and the VIS image are fetched only when you click.<br><br> NISP's red grism (1.2–1.9 µm) measures redshifts mostly from Hα at 0.9 &lt; z &lt; 1.8, so a nearby galaxy's z<sub>spec</sub> is often a wrong line identification: compare it with z<sub>phot</sub>.<br><br> Strong lenses: the Euclid DR1 lens catalog (ECLIPSE, about 15,000 systems) as Lasair's public watchlist publishes it, each with its own match radius. Lasair matches the same list against every LSST alert.`;
 
 // a NISP redshift far outside the photo-z's 70% interval: probably a wrong line, or a different object
@@ -1640,7 +1664,7 @@ function renderEuclid(ev) {
   // a section of the Independent crossmatch card, after the catalogs: a heading and table when DR1 has sources
   // here, otherwise one line like the crossmatch's "None within" lines
   const el = $("#euclid"), eu = ev.euclid;
-  if (euclidSpec.object !== ev.object_id) euclidSpec = { object: ev.object_id, source: null, image: false, spectra: {} };
+  if (euclidSpec.object !== ev.object_id) euclidSpec = { object: ev.object_id, source: null, image: false, spectra: {}, picked: null };
   const line = (html, cls = "") => `<div class="xm-empty ${cls}">${html}</div>`;
   if (eu?.off) { el.innerHTML = line(`<b>Switched off</b> (Sources): Euclid DR1`, "muted"); return; }
   if (!eu) { el.innerHTML = line(`<b>Euclid DR1:</b> ${cur?.pending?.includes("Euclid") ? "loading…" : "not looked up"}`); return; }
@@ -1673,7 +1697,7 @@ function renderEuclid(ev) {
         ["z_phot", (r) => `${fmt(r.z_phot)} <span class="muted">[${fmt(r.z_phot_70?.[0])}–${fmt(r.z_phot_70?.[1])}]</span>`],
         ["z_spec", zs],
         ["spec", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
-      ], { id: "euclid" });
+      ], { id: "euclid", rowClass: (r) => "clickable" + (r.object_id === euclidSpec.picked ? " chosen" : "") });
     }
   }
   html += `<div id="euclid-spec"></div><div id="euclid-img"></div>`;
@@ -1681,6 +1705,10 @@ function renderEuclid(ev) {
   el.querySelectorAll("button.xm-more").forEach((b) => (b.onclick = () => {
     xmOpen.ids[xmOpen.ids.has(b.dataset.t) ? "delete" : "add"](b.dataset.t);
     renderEuclid(ev);
+  }));
+  el.querySelectorAll('table[data-t="euclid"] tr[data-i]').forEach((tr) => (tr.onclick = (e) => {
+    if (e.target.closest("button, a, details")) return;  // the spectrum button and links do their own thing
+    pickEuclid(ev, eu.sources[+tr.dataset.i].object_id, false);
   }));
   el.querySelectorAll("button.eu-spec").forEach((b) => (b.onclick = () => {
     euclidSpec.source = euclidSpec.source === b.dataset.src ? null : b.dataset.src;
