@@ -1598,6 +1598,25 @@ function yseArchivesLine(archives) {
   return `<div style="font-size:12px">Archives (YSE PZ): ${entries.map(pill).join("")}</div>`;
 }
 
+// What a "type" means in the Legacy Survey (Tractor's light-profile model) and Euclid DR1 (which catalog) tables:
+// each type cell shows it on hover, and the section's info bubble lists them all.
+const LS_TYPES = {
+  PSF: "point source: unresolved, a star or a QSO (or a very compact galaxy)",
+  REX: "round exponential: a small, barely resolved galaxy",
+  EXP: "exponential disk: a resolved galaxy, disk-like",
+  DEV: "de Vaucouleurs (r<sup>1/4</sup>): a resolved galaxy, elliptical-like",
+  SER: "Sérsic: a resolved galaxy, profile in between (index fitted)",
+  DUP: "a Gaia source that duplicates another model: no flux of its own",
+};
+const EUCLID_TYPES = {
+  deep: "Euclid Deep Survey stack (the Deep Fields): the deepest catalog",
+  deep_mode: "an auxiliary field (COSMOS and the like) stacked at Deep depth",
+  wide: "Euclid Wide Survey stack: the main survey",
+  wide_mode: "a field stacked at Wide depth outside the main Wide Survey catalog",
+};
+const typeLegend = (types) => `<br><br><b>type</b>:<br>` + Object.entries(types).map(([k, v]) => `<b>${k}</b>: ${v}`).join("<br>");
+const typeTitle = (types, k) => (types[k] || "").replace(/<[^>]+>/g, "");
+
 // A small "i" that opens a note, like the card headings' (its text is HTML).
 const info = (html) => `<details class="info"><summary title="More info">i</summary><div class="info-body">${html}</div></details>`;
 
@@ -1634,8 +1653,8 @@ function renderXmatch(ev) {
     else none.push(name);
     delete errors[errKey];
   };
-  section(`Host candidates ${info("Legacy Survey DR10 galaxies, ranked by d<sub>DLR</sub>: separation over the galaxy's light radius in that direction.")}`, "LS host", "legacy_survey", xm.host_candidates, [
-    clsCol("ls"), ["ls_id", (r) => String(r.ls_id).slice(-7)], ["type", "type"], ["sep″", "sep", 1], ["dDLR", "d_dlr", 2],
+  section(`Host candidates (Legacy Survey DR10) ${info("Legacy Survey DR10 galaxies, ranked by d<sub>DLR</sub>: separation over the galaxy's light radius in that direction." + typeLegend(LS_TYPES))}`, "LS host", "legacy_survey", xm.host_candidates, [
+    clsCol("ls"), ["ls_id", (r) => String(r.ls_id).slice(-7)], ["type", (r) => `<span title="${esc(typeTitle(LS_TYPES, r.type))}">${esc(r.type ?? "")}</span>`], ["sep″", "sep", 1], ["dDLR", "d_dlr", 2],
     ["r", "mag_r", 2], ["z_phot", (r) => `${fmt(r.z_phot_median)} <span class="muted">[${fmt(r.z_phot_l68)}–${fmt(r.z_phot_u68)}]</span>`],
     ["z_spec", "z_spec", 4],
   ], { id: "hosts", rowClass: (r) => "clickable" + (String(r.ls_id) === String(chosen) ? " chosen" : "") });
@@ -1689,7 +1708,7 @@ function pickEuclid(ev, objectId, scroll) {
   const row = euclidSpec.picked && $("#euclid table[data-t=\"euclid\"] tr.chosen");
   if (row && scroll) row.scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
-const EUCLID_INFO = `Euclid sends no alerts: its data come in releases. This is ESA's DR1 (deep visible and near-infrared stacks, mostly one visit per field) at the position: a quick check for whether DR1 imaged it, then, if it did, the sources within the radius with their photo-z, star/galaxy/QSO class and NISP spectroscopic redshift. Spectra and the VIS image are fetched only when you click.<br><br> NISP's red grism (1.2–1.9 µm) measures redshifts mostly from Hα at 0.9 &lt; z &lt; 1.8, so a nearby galaxy's z<sub>spec</sub> is often a wrong line identification: compare it with z<sub>phot</sub>.<br><br> Strong lenses: the Euclid DR1 lens catalog (ECLIPSE, about 15,000 systems) as Lasair's public watchlist publishes it, each with its own match radius. Lasair matches the same list against every LSST alert.`;
+const EUCLID_INFO = `Euclid sends no alerts: its data come in releases. This is ESA's DR1 (deep visible and near-infrared stacks, mostly one visit per field) at the position: a quick check for whether DR1 imaged it, then, if it did, the sources within the radius with their photo-z, star/galaxy/QSO class and NISP spectroscopic redshift. Spectra and the VIS image are fetched only when you click.<br><br> NISP's red grism (1.2–1.9 µm) measures redshifts mostly from Hα at 0.9 &lt; z &lt; 1.8, so a nearby galaxy's z<sub>spec</sub> is often a wrong line identification: compare it with z<sub>phot</sub>.<br><br> Strong lenses: the Euclid DR1 lens catalog (ECLIPSE, about 15,000 systems) as Lasair's public watchlist publishes it, each with its own match radius. Lasair matches the same list against every LSST alert.<br><br>A <b>+</b> after the type means the source is also in another DR1 catalog (shown on hover); the row shows the deepest.${typeLegend(EUCLID_TYPES)}`;
 
 // a NISP redshift far outside the photo-z's 70% interval: probably a wrong line, or a different object
 function euclidZClash(s) {
@@ -1730,7 +1749,7 @@ function renderEuclid(ev) {
       html += table(eu.sources, [
         ["class", (r) => classChip(srcClass("euclid", r))],
         ["object_id", (r) => `<span title="${esc(r.object_id)}">${esc(String(r.object_id).slice(-7))}</span>`],
-        ["type", (r) => `<span title="${esc(["DR1 catalog: " + r.survey, ...(r.also_in || []).map((c) => "also in: " + c)].join("; "))}">${esc(r.survey)}${r.also_in ? "+" : ""}</span>`],
+        ["type", (r) => `<span title="${esc([`${r.survey}: ${typeTitle(EUCLID_TYPES, r.survey)}`, ...(r.also_in || []).map((c) => `+ also in ${c}: ${typeTitle(EUCLID_TYPES, c)}`)].join("\n"))}">${esc(r.survey)}${r.also_in ? "+" : ""}</span>`],
         ["sep″", "sep", 1], ["VIS", "mag_vis", 2], ["H", "mag_h", 2],
         ["z_phot", (r) => `${fmt(r.z_phot)} <span class="muted">[${fmt(r.z_phot_70?.[0])}–${fmt(r.z_phot_70?.[1])}]</span>`],
         ["z_spec", zs],
