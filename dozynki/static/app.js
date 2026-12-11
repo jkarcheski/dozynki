@@ -706,7 +706,7 @@ function previous() {
 
 let loadToken = 0;
 
-const clearPanels = () => ["#cutouts", "#point-detail", "#xmatch", "#opinions", "#obj-links", "#obj-pos", "#field", "#field-legend", "#astro", "#astro-info", "#astro-flag"]
+const clearPanels = () => ["#cutouts", "#point-detail", "#xmatch", "#xmatch-notes", "#opinions", "#obj-links", "#obj-pos", "#field", "#field-legend", "#astro", "#astro-info", "#astro-flag"]
   .forEach((s) => ($(s).innerHTML = ""));
 
 // the light curve (CSV/TXT) and every LSST detection's FITS stamps, built by the server per request
@@ -1633,7 +1633,7 @@ const info = (html) => `<details class="info"><summary title="More info">i</summ
 
 function renderXmatch(ev) {
   const xm = ev.xmatch;
-  if (!xm) { $("#xmatch").innerHTML = `<div class="muted">${cur?.pending?.includes("crossmatch") ? "loading…" : "no crossmatch"}</div>`; return; }
+  if (!xm) { $("#xmatch").innerHTML = `<div class="muted">${cur?.pending?.includes("crossmatch") ? "loading…" : "no crossmatch"}</div>`; $("#xmatch-notes").innerHTML = ""; return; }
   if (xmOpen.object !== ev.object_id) xmOpen = { object: ev.object_id, ids: new Set() };
   const ctx = xm.context || {};
   const sso = ev.sso_associations || {};
@@ -1688,12 +1688,15 @@ function renderXmatch(ev) {
   section("NED", "NED", "ned", xm.ned, [clsCol("ned"), ["sep″", "sep", 1], ["name", "name"], ["type", "type"], ["z", "z", 4]], { id: "ned" });
   section("PS1", "PS1", "ps1", xm.ps1, [["sep″", "sep", 1], ["g", "gmag"], ["r", "rmag"], ["i", "imag"], ["z", "zmag"]], { id: "ps1" });
   for (const [k, v] of Object.entries(errors)) (failed[v] ||= []).push(k);  // any other catalog's error
-  if (none.length) html += `<div class="xm-empty"><b>None within ${fmt(xm.radius_arcsec, 0)}″:</b> ${none.join(" · ")}</div>`;
-  if (xm.ztf === undefined && !off.has("ztf")) html += `<div class="xm-empty"><b>ZTF objects:</b> not searched yet; click Search above</div>`;
+  // what had nothing, was switched off or failed goes at the bottom of the card, below Euclid (#xmatch-notes)
+  let notes = "";
+  if (none.length) notes += `<div class="xm-empty"><b>None within ${fmt(xm.radius_arcsec, 0)}″:</b> ${none.join(" · ")}</div>`;
+  if (xm.ztf === undefined && !off.has("ztf")) notes += `<div class="xm-empty"><b>ZTF objects:</b> not searched yet; click Search above</div>`;
   const offNames = CFG.data_sources.filter((s) => off.has(s.key)).map((s) => esc(s.label));
-  if (offNames.length) html += `<div class="xm-empty muted"><b>Switched off</b> (Sources): ${offNames.join(" · ")}</div>`;
-  for (const [why, names] of Object.entries(failed)) html += `<div class="xm-empty err"><b>${names.join(" · ")}:</b> ${esc(why)}</div>`;
+  if (offNames.length) notes += `<div class="xm-empty muted"><b>Switched off</b> (Sources): ${offNames.join(" · ")}</div>`;
+  for (const [why, names] of Object.entries(failed)) notes += `<div class="xm-empty err"><b>${names.join(" · ")}:</b> ${esc(why)}</div>`;
   $("#xmatch").innerHTML = html;
+  $("#xmatch-notes").innerHTML = notes;
   $("#xmatch").querySelectorAll('table[data-t="hosts"] tr[data-i]').forEach((tr) => (tr.onclick = () => {
     setHost(hostFrom(xm.host_candidates[+tr.dataset.i]));
     renderXmatch(ev);
@@ -1869,6 +1872,7 @@ async function searchXmatch() {
   if (!(radius > 0)) return;
   $("#xm-search").disabled = true;
   $("#xmatch").innerHTML = `<div class="muted">searching ${radius}″…</div>`;
+  $("#xmatch-notes").innerHTML = "";
   try {
     cur.evidence.xmatch = await api(`/api/xmatch/${cur.evidence.object_id}?radius=${radius}`, { method: "POST" });
     // zoom out far enough to show the whole search area
