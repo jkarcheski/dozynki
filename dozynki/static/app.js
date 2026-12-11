@@ -1251,15 +1251,26 @@ function classChip(c, detail) {
   return `<span class="cls ${unsure ? "unsure" : ""}" style="--c:${k.color}" title="${esc(c.why)}">${esc(k.label)}${unsure ? "?" : ""}${detail ? ` · ${esc(detail)}` : ""}</span>`;
 }
 
-// every catalog row within SAME_SOURCE_ARCSEC of the alert, so it's clear what sits underneath
-function classSummary(xm) {
+// every catalog row within SAME_SOURCE_ARCSEC of the alert, so it's clear what sits underneath: Legacy Survey, Gaia,
+// Milliquas, SIMBAD, NED, Euclid DR1 and PS1 (no class: just a detection), and any Euclid strong lens whose own match
+// radius takes in the alert
+function classSummary(xm, ev) {
+  const euOn = !!(ev?.euclid && !ev.euclid.off), eu = euOn ? ev.euclid.sources || [] : [];
   const rows = [
     ...(xm.legacy_survey || []).map((s) => ({ sep: s.sep, c: lsClass(s, xm), name: `LS ${s.type}` })),
     ...literatureRows(xm).map((o) => ({ sep: o.r.sep, c: o.c, name: { gaia: "Gaia", milliquas: "Milliquas", simbad: `SIMBAD ${o.r.otype}`, ned: `NED ${o.r.type}` }[o.cat] })),
+    ...eu.map((s) => ({ sep: s.sep, c: srcClass("euclid", s), name: `Euclid ${s.phz_class || "source"}` })),
+    // PS1 has no class of its own: it says only that something is detected there
+    ...(xm.ps1 || []).map((s) => ({ sep: s.sep, c: { cls: "other", sure: false, why: `PS1 detection at ${fmt(s.sep, 1)}″ (no class)` }, name: "PS1" })),
   ].filter((o) => o.sep !== null && o.sep !== undefined && o.sep <= SAME_SOURCE_ARCSEC).sort((a, b) => a.sep - b.sep);
-  const body = rows.map((o) => classChip(o.c, `${o.name} ${fmt(o.sep, 1)}″`)).join("")
+  // a Euclid strong lens whose own match radius (2-10") takes in the alert
+  const lenses = euOn ? (ev.euclid.lenses || []).filter((l) => l.sep <= l.radius_arcsec) : [];
+  const lensChips = lenses.map((l) => `<span class="pill warn" title="Euclid DR1 strong lens ${esc(l.name)}, ${fmt(l.sep, 1)}″ away, within its ${fmt(l.radius_arcsec, 0)}″ match radius">Euclid strong lens ${esc(l.name)} ${fmt(l.sep, 1)}″</span>`).join("");
+  const waiting = ["Euclid"].filter((k) => cur?.pending?.includes(k));
+  const body = rows.map((o) => classChip(o.c, `${o.name} ${fmt(o.sep, 1)}″`)).join("") + lensChips
     || `<span class="muted">no catalog source within ${SAME_SOURCE_ARCSEC}″</span>`;
-  return `<h3>At the alert position (≤${SAME_SOURCE_ARCSEC}″)</h3><div>${body}</div>`;
+  const note = waiting.length ? ` <span class="muted">(${waiting.join(" and ")} still loading)</span>` : "";
+  return `<h3>At the alert position (≤${SAME_SOURCE_ARCSEC}″)</h3><div>${body}${note}</div>`;
 }
 
 // The archival cone search (archival.py) on the field: its radius around the alert position, and once searched,
@@ -1637,7 +1648,7 @@ function renderXmatch(ev) {
   </div>`;
   html += yseArchivesLine(ev.yse_archives);
   html += `<div id="skybot-out" style="font-size:12px">${renderSkybot(ev.skybot)}</div>`;
-  html += classSummary(xm);
+  html += classSummary(xm, ev);
   const chosen = form.host && form.host.ls_id;
   const clsCol = (cat) => ["class", (r) => classChip(cat === "ls" ? lsClass(r, xm) : srcClass(cat, r))];
   // A catalog with matches gets its table; the rest share two lines: those with nothing within the radius,
