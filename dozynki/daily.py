@@ -38,6 +38,9 @@ DEFAULTS = {
     "sn_days": 3,             # first detected within this many nights, so a second detection a night later still counts
     "sn_max": 200,            # most probable new ones added to the list per day
     "slack": True,            # post to the labeler's Slack webhook, if it has one
+    "fast": False,            # fast-transient watch (fastwatch.py): every 30 min while Rubin observes, posted to Slack
+    "fast_min_rate": 0.5,     # brightening at least this many mag/day
+    "fast_young_days": 2.0,   # first alert within this many days
 }
 SN_CLASSIFIER = "stamp_classifier_rubin_beta_20260421"  # ALeRCE's newest LSST classifier with an SN class
 SCREEN_WAIT = 3 * 3600  # seconds to wait for a filter's background check before reporting what's left
@@ -78,6 +81,9 @@ def settings(labeler):
 def save_settings(labeler, config):
     config = {k: config[k] for k in DEFAULTS if k in config}
     datetime.strptime(config.get("time", DEFAULTS["time"]), "%H:%M")  # ValueError on a bad time
+    for k, lo, hi in (("fast_min_rate", 0.1, 5.0), ("fast_young_days", 0.5, 10.0)):
+        if k in config:
+            config[k] = max(lo, min(hi, float(config[k])))
     db.execute("INSERT OR REPLACE INTO daily_settings (labeler, config, updated_at) VALUES (?, ?, ?)",
                (labeler, json.dumps(config), db.now()))
     return settings(labeler)

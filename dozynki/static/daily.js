@@ -162,6 +162,32 @@ const JOBS = [
       .map((k) => [k, +form.elements[k].value]).concat([["alerce_sn", true]])),
     off: { alerce_sn: false },
   },
+  {
+    key: "fast",
+    title: "Fast-transient alerts",
+    blurb: "Every 30 minutes while Rubin is observing, young fast-rising objects go straight to your Slack channel.",
+    on: (s) => s.fast,
+    summary: (s) => {
+      const st = state.fast_status || {};
+      const last = st.last_check ? `; last checked ${esc(st.last_check.replace("T", " ").slice(0, 16))} UTC: `
+        + `${n(st.listed)} young objects alerted, ${n(st.fast)} fast` : "";
+      return `first seen in the last ${s.fast_young_days} days, brightening ≥ ${s.fast_min_rate} mag/day; `
+        + `posted to Slack ${state.slack ? "" : "<b>(no Slack webhook yet: nothing is sent)</b> "}and added to ${esc(state.fast_list)}`
+        + `${state.fast_observing ? " · Rubin is observing now" : " · daytime at Rubin: waiting for night"}${last}`
+        + (st.error ? ` <span class="error">${esc(st.error)}</span>` : "");
+    },
+    fields: (s) => `<div class="row nums">
+        <label>brightening ≥ <input type="number" name="fast_min_rate" min="0.1" max="5" step="0.1" value="${s.fast_min_rate}"> mag/day</label>
+        <label>first seen in the last <input type="number" name="fast_young_days" min="0.5" max="10" step="0.5" value="${s.fast_young_days}"> days</label>
+      </div>
+      <div class="hint">Runs on its own, not with the morning report, and only while the Sun is below −12° at Cerro Pachón.
+        The rate is the fastest brightening between two good detections (mag error &lt; 0.2) in one band, at least half a day
+        apart; asteroids and mostly-negative sources are left out. Each object is posted once, with its latest difference
+        cutout, and needs a Slack webhook (set above).</div>`,
+    read: (form) => ({ fast: true, fast_min_rate: +form.elements.fast_min_rate.value,
+      fast_young_days: +form.elements.fast_young_days.value }),
+    off: { fast: false },
+  },
 ];
 let editing = null;  // the job whose options are open
 

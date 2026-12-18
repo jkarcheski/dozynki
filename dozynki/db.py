@@ -185,6 +185,14 @@ CREATE TABLE IF NOT EXISTS daily_reports (
     finished_at TEXT,
     read_at     TEXT
 );
+CREATE TABLE IF NOT EXISTS fast_alerts (  -- objects the fast-transient watch posted (fastwatch.py), once each
+    labeler     TEXT NOT NULL,
+    object_id   TEXT NOT NULL,
+    rise_rate   REAL,                  -- mag/day when posted
+    first_mjd   REAL,
+    sent_at     TEXT NOT NULL,
+    PRIMARY KEY (labeler, object_id)
+);
 CREATE TABLE IF NOT EXISTS password_resets (
     token_hash  TEXT PRIMARY KEY,      -- sha256 of the emailed token
     user_id     INTEGER NOT NULL,

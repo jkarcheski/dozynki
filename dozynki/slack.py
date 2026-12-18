@@ -46,7 +46,8 @@ def where(labeler):
     return "env" if labeler.lower() in SLACK_WEBHOOKS else None
 
 
-def post(webhook, text):
+def post(webhook, text, blocks=None):
+    """Post text, or Block Kit blocks with text as the notification's fallback."""
     _check(webhook)
-    r = requests.post(webhook, json={"text": text}, timeout=HTTP_TIMEOUT)
+    r = requests.post(webhook, json={"text": text, **({"blocks": blocks} if blocks else {})}, timeout=HTTP_TIMEOUT)
     r.raise_for_status()

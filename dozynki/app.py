@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from . import __version__, accounts, assemble, compare, coverage, db, details, evaluate, export, lists, needle, neighborhood, rejection, search, similar, sky, sources, tns
 from . import nights as night_progress
-from . import archival, bundle, config, daily, euclid, examples, nightrun, slack, switches
+from . import archival, bundle, config, daily, euclid, examples, fastwatch, nightrun, slack, switches
 from . import screen as screening  # `screen` is also the filtered-mode parameter name
 from .brokers import antares, fink, lasair, pittgoogle, yse
 from .config import (ACCOUNTS, BABAMUL_ENABLED, BLIND_DEFAULT, LABELER, SECURE_COOKIES, XMATCH_MAX_RADIUS_ARCSEC,
@@ -33,6 +33,7 @@ PREFETCH = 6
 app = FastAPI(title="DOZYNKI alert vetter")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 daily.start_scheduler()
+fastwatch.start()
 neighborhood.warm()
 blind_mode = {}  # labeler -> blind on/off; a restart goes back to BLIND_DEFAULT
 
@@ -1053,7 +1054,9 @@ def daily_status(request: Request):
     return {"labeler": who, "settings": daily.settings(who), "reports": daily.reports(who),
             "slack": daily.posts(who), "slack_from": slack.where(who),
             "saved_filters": [p["name"] for p in db.saved_pipelines()], "last_night": daily.last_night(),
-            "sn_list": daily.sn_list_name(who), "sn_classifier": daily.SN_CLASSIFIER}
+            "sn_list": daily.sn_list_name(who), "sn_classifier": daily.SN_CLASSIFIER,
+            "fast_list": fastwatch.list_name(who), "fast_status": fastwatch.status,
+            "fast_observing": fastwatch.observing()}
 
 
 @app.post("/api/daily/settings")
