@@ -155,8 +155,12 @@ def ned(ra, dec, radius):
     t = Ned.query_region(SkyCoord(ra, dec, unit="deg"), radius=radius * u.arcsec)
     if t is None or len(t) == 0:
         return []
-    df = t.to_pandas()[["Object Name", "RA", "DEC", "Type", "Redshift"]]
-    df.columns = ["name", "ra", "dec", "type", "z"]
+    # Redshift Flag: NED adds PHOT or EST to a non-spectroscopic redshift (the vetter's host redshifts read it)
+    df = t.to_pandas()
+    flag = df["Redshift Flag"] if "Redshift Flag" in df else pd.Series("", index=df.index)
+    df["Redshift Flag"] = flag.fillna("").astype(str).str.strip()
+    df = df[["Object Name", "RA", "DEC", "Type", "Redshift", "Redshift Flag"]]
+    df.columns = ["name", "ra", "dec", "type", "z", "z_flag"]
     return _with_offsets(_records(df), ra, dec, "ra", "dec")
 
 

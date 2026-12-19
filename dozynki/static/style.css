@@ -79,7 +79,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); ga
 .xm-empty { font-size: 12px; margin-top: 6px; color: var(--muted); }
 .xm-empty b { color: var(--ink); font-weight: 600; }
 .xm-empty.err b { color: inherit; }
-.tablewrap.collapsed tr.extra:not(.chosen) { display: none; }
+.tablewrap.collapsed tr.extra:not(.chosen):not(.is-host):not(.is-match) { display: none; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
 .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
 h2 { font-size: 14px; margin: 0; }
@@ -162,6 +162,9 @@ th, td { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line
 th { color: var(--muted); font-weight: 500; }
 tr.clickable { cursor: pointer; }
 tr.chosen td { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+/* your host (any catalog) and its same-galaxy matches in the others, in the field's host yellow */
+tr.is-host td { background: color-mix(in srgb, #ffd200 22%, transparent); }
+tr.is-match td { background: color-mix(in srgb, #ffd200 9%, transparent); }
 .tablewrap { overflow-x: auto; }
 .err { color: var(--warn); font-size: 12px; }
 .pill { display: inline-block; padding: 1px 7px; border-radius: 10px; background: var(--chip); margin: 1px 3px 1px 0; font-size: 12px; }

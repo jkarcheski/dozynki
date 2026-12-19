@@ -14,7 +14,7 @@ import textwrap
 import zipfile
 
 from . import assemble, db, switches, tns
-from .export import _broker_summary
+from .export import HOST_COLUMNS, _broker_summary, host_columns
 from .labels import CLASS_BY_KEY
 
 # Labelers' free-text notes are private and never go in a download (nor in app.py's or export.py's).
@@ -238,9 +238,9 @@ def build(labeler, classes, parts, also=False, ext="csv", at=None):
         rows = [r for i in range(0, len(ids), 500)
                 for r in db.query(f"SELECT * FROM labels WHERE labeler = ? AND object_id IN ({','.join('?' * len(ids[i:i + 500]))})",
                                   (labeler, *ids[i:i + 500]))]
-        add("labels", sorted(rows, key=lambda r: r["id"]), ["id", "object_id", "phase", "klass", "alt_classes", "subclass",
-                                                            "is_real", "confidence", "flags", "host", "created_at",
-                                                            "app_version"])
+        rows = [{**r, **host_columns(r["host"])} for r in sorted(rows, key=lambda r: r["id"])]
+        add("labels", rows, ["id", "object_id", "phase", "klass", "alt_classes", "subclass", "is_real", "confidence",
+                             "flags", "host", *HOST_COLUMNS, "created_at", "app_version"])
     for key, lines in raw_lines.items():
         files[f"raw/{key}{tag}.jsonl"] = "".join(line + "\n" for line in lines)
         counts[f"raw/{key}{tag}.jsonl"] = len(lines)

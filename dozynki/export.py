@@ -20,6 +20,35 @@ from . import assemble, db
 from .config import EXPORT_DIR
 from .labels import CLASS_BY_KEY
 
+# The label's host as columns: its catalog, id, name, offset and redshift, then one id column per catalog whose entry is
+# the same galaxy (host_match_<catalog>), and all of them as JSON. A host saved before matches existed is
+# {"catalog": "ls_dr10", "ls_id": ...}.
+HOST_MATCH_CATALOGS = ("ls_dr10", "euclid_dr1", "ned", "simbad", "gaia_dr3", "gaia_dr4", "milliquas", "ps1")
+HOST_COLUMNS = ["host_catalog", "host_id", "host_name", "host_sep", "host_z", "host_z_kind", "host_hostless",
+                *[f"host_match_{c}" for c in HOST_MATCH_CATALOGS], "host_matches"]
+
+
+def host_columns(host_json):
+    out = dict.fromkeys(HOST_COLUMNS)
+    h = json.loads(host_json) if isinstance(host_json, str) and host_json else host_json or None
+    if not h:
+        return out
+    if h.get("hostless"):
+        out["host_hostless"] = True
+        return out
+    cat = h.get("catalog") or "ls_dr10"
+    z_spec, z_phot = h.get("z_spec"), h.get("z_phot", h.get("z_phot_median"))
+    out.update(host_hostless=False, host_catalog=cat, host_id=str(h.get("id") or h.get("ls_id") or "") or None,
+               host_name=h.get("name") or (f"LS {h['ls_id']}" if h.get("ls_id") else None), host_sep=h.get("sep"),
+               host_z=z_spec if z_spec is not None else z_phot,
+               host_z_kind="spec" if z_spec is not None else (h.get("z_kind") or "photo-z") if z_phot is not None else None)
+    matches = h.get("matches") or []
+    for m in matches:
+        if m.get("catalog") in HOST_MATCH_CATALOGS:
+            out[f"host_match_{m['catalog']}"] = str(m.get("id"))
+    out["host_matches"] = json.dumps([{k: m.get(k) for k in ("catalog", "id", "name", "sep_host", "auto", "z_spec", "z_phot", "z_kind")}
+                                      for m in matches])
+    return out
 
 def _broker_summary(raw):
     op = assemble.opinions(raw)
@@ -91,6 +120,7 @@ def run():
             "confidence": row["confidence"],
             "flags": row["flags"],
             "host": row["host"],
+            **host_columns(row["host"]),
             "label_phase": row["phase"],
             "blind_label": blind["klass"].get(oid) if oid in blind.index else None,
             "changed_after_reveal": bool(oid in blind.index and blind.loc[oid, "klass"] != row["klass"]),

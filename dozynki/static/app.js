@@ -160,8 +160,9 @@ function toggleAlt(k) {
 
 function setHost(h) {
   form.host = h;
+  if (cur) refreshHostMatches(cur.evidence);
   renderForm();
-  if (cur) { renderField(cur.evidence); renderXmatch(cur.evidence); updateAladin(cur.evidence); refreshAbsMag(); }
+  if (cur) { renderField(cur.evidence); renderXmatch(cur.evidence); renderEuclid(cur.evidence); updateAladin(cur.evidence); refreshAbsMag(); }
 }
 
 function renderForm() {
@@ -175,7 +176,11 @@ function renderForm() {
   $("#confidence").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.k === form.confidence));
   $("#notes").value = form.notes;
   const h = form.host;
-  $("#host-display").textContent = !h ? "host: not set" : h.hostless ? "host: hostless" : `host: LS ${h.ls_id} (${fmt(h.sep, 1)}″, z≈${fmt(h.z_phot_median)})`;
+  const hz = h && (posZ(h.z_spec) ? `z=${fmt(h.z_spec, 3)}` : posZ(h.z_phot) ? `z≈${fmt(h.z_phot)}` : "");
+  const nm = (h?.matches || []).length;
+  $("#host-display").textContent = !h ? "host: not set" : h.hostless ? "host: hostless"
+    : `host: ${HOST_CATALOGS[h.catalog] || h.catalog} ${/^-?\d+$/.test(String(h.id)) ? String(h.id).slice(-7) : String(h.id).slice(0, 26)} (${fmt(h.sep, 1)}″${hz ? `, ${hz}` : ""})${nm ? ` + ${nm} match${nm === 1 ? "" : "es"}` : ""}`;
+  $("#host-display").title = h && !h.hostless ? [h.name, ...(h.matches || []).map((m) => `same galaxy: ${m.name}${m.auto ? " (auto)" : ""}`)].join("\n") : "";
   $("#commit").disabled = !cur || !form.klass;
   $("#commit").title = cur?.pending?.length ? `Not loaded yet: ${cur.pending.join(", ")}` : "";
 }
@@ -796,7 +801,7 @@ function showObject(data, first) {
     form.subclass = last.subclass;
     form.flags = new Set(JSON.parse(last.flags || "[]"));
     form.confidence = last.confidence || "medium";
-    form.host = last.host ? JSON.parse(last.host) : null;
+    form.host = last.host ? normalizeHost(JSON.parse(last.host)) : null;
     form.notes = last.notes || "";
   }
   $("#obj-links").innerHTML = [
@@ -810,6 +815,7 @@ function showObject(data, first) {
   ].join("");
   $("#obj-pos").innerHTML = `${fmt(ev.ra, 5)}, ${fmt(ev.dec, 5)} <span class="muted">· queued via ${esc(cur.queue.source)}</span>`;
   if (ev.xmatch?.radius_arcsec) $("#xm-radius").value = ev.xmatch.radius_arcsec;
+  refreshHostMatches(ev);  // catalogs that loaded since may hold the host's galaxy too
   renderPhase();
   renderLightcurve(ev);
   renderField(ev);
@@ -865,14 +871,14 @@ function drawnKind(p) {
 }
 
 // ---------- absolute magnitude, on the light curve's right axis ----------
-// The redshift it uses, best first: the transient's spectroscopic one (TNS, then YSE PZ), its host's spectroscopic one
-// (TNS, then Legacy Survey, then Euclid's NISP), and last the host's photo-z (Legacy Survey, then Euclid), flagged as
-// possibly unreliable. The Euclid host is the Euclid source marked in the crossmatch card, else the one within
-// EUCLID_HOST_ARCSEC of the Legacy Survey host, or of the alert when there is no Legacy Survey host. Any spec-z comes
-// before any photo-z; Euclid's NISP z is often a wrong line identification, so when it is unsure (below
-// EUCLID_SPEC_MIN_PROB) or far from its photo-z (euclidZClash) it is still used first but marked doubtful. TNS and YSE PZ
-// are opinions, so they count only once revealed. The host is the one picked, else the best-ranked candidate if it's
-// within AUTO_HOST_MAX_DDLR light radii. Flat LambdaCDM (H0 70, Om 0.3); M = m - mu(z) + 2.5 log10(1+z), the
+// The redshift it uses, best first: the transient's spectroscopic one (TNS, then YSE PZ), the host's (TNS), then the
+// host galaxy's spectroscopic ones from the host and its matches in other catalogs (Legacy Survey, NED, SIMBAD,
+// Milliquas, then Euclid's NISP), and last their photometric ones (Legacy Survey, Euclid, NED), flagged as
+// possibly unreliable. The host is the one picked; else the best-ranked Legacy Survey candidate if it's within
+// AUTO_HOST_MAX_DDLR light radii, else a Euclid galaxy within EUCLID_HOST_ARCSEC of the alert, each with the matches
+// autoMatches finds. Euclid's NISP z is often a wrong line identification, so when it is unsure (below
+// EUCLID_SPEC_MIN_PROB) or far from its photo-z (euclidZClash) it is still used but marked doubtful. TNS and YSE PZ
+// are opinions, so they count only once revealed. Flat LambdaCDM (H0 70, Om 0.3); M = m - mu(z) + 2.5 log10(1+z), the
 // K-correction of a flat-in-f_nu spectrum, and no Milky Way extinction correction.
 const EUCLID_HOST_ARCSEC = 1.0, EUCLID_SPEC_MIN_PROB = 0.99;
 const AUTO_HOST_MAX_DDLR = 4, H0 = 70, OMEGA_M = 0.3, C_KMS = 299792.458;
@@ -886,56 +892,61 @@ function distanceModulus(z) {
   return 5 * Math.log10(dl) + 25;
 }
 
-// The Euclid source standing for the host (see above), or null: never one Euclid classes as a star.
-function euclidHost(host) {
-  const eu = cur?.evidence?.euclid;
-  if (!eu || eu.off || !(eu.sources || []).length || form.host?.hostless) return null;
-  const galaxy = (s) => s.phz_class !== "star";
-  if (euclidSpec.object === cur.evidence.object_id && euclidSpec.picked) {
-    const s = eu.sources.find((x) => x.object_id === euclidSpec.picked);
-    return s && galaxy(s) ? { s, why: "marked" } : null;
-  }
-  if (!host || host.ra == null) {
+// The host galaxy the axis reads redshifts from: your host and its matches, else an automatic one (see above)
+function absMagHostGroup() {
+  const ev = cur?.evidence;
+  if (!ev || form.host?.hostless) return null;
+  const h = realHost();
+  if (h) return { host: h, matches: h.matches || [], who: "host" };
+  const top = (ev.xmatch?.host_candidates || [])[0];
+  let host = top && top.d_dlr != null && top.d_dlr <= AUTO_HOST_MAX_DDLR ? entryOf("ls_dr10", top, ev) : null, who = "best-ranked host";
+  if (!host) {
     // no Legacy Survey host: Euclid, much deeper, may still see a galaxy right under the alert
-    const under = eu.sources.filter(galaxy).filter((x) => x.sep <= EUCLID_HOST_ARCSEC).sort((a, b) => a.sep - b.sep)[0];
-    return under ? { s: under, why: "under the alert" } : null;
+    const eu = ev.euclid && !ev.euclid.off ? ev.euclid.sources || [] : [];
+    const under = eu.filter((x) => x.phz_class !== "star" && x.sep <= EUCLID_HOST_ARCSEC).sort((a, b) => a.sep - b.sep)[0];
+    host = under && entryOf("euclid_dr1", under, ev);
+    who = "Euclid galaxy under the alert";
   }
-  const cosd = Math.cos((host.dec * Math.PI) / 180);
-  let best = null, bestD = EUCLID_HOST_ARCSEC;
-  for (const s of eu.sources.filter(galaxy)) {
-    const d = Math.hypot((s.ra - host.ra) * cosd, s.dec - host.dec) * 3600;
-    if (d <= bestD) { best = s; bestD = d; }
-  }
-  return best && { s: best, why: "at the host" };
+  return host && { host, matches: autoMatches(host, ev), who };
 }
+
+const ABSMAG_SPEC_ORDER = ["ls_dr10", "ned", "simbad", "milliquas", "euclid_dr1"];
+const ABSMAG_PHOT_ORDER = ["ls_dr10", "euclid_dr1", "ned"];
 
 // Every redshift the axis could use, best first; each photometric one says what kind it is (kind).
 function absMagCandidates() {
   const op = cur?.revealed && cur.opinions;
   const tns = op?.tns?.length ? op.tns[0] : null;
   const yseZ = op?.yse?.found ? posZ(yseValue(op.yse.fields?.redshift ?? "")) : null;
-  const xm = cur?.evidence?.xmatch || {};
-  const top = (xm.host_candidates || [])[0];
-  const host = form.host?.hostless ? null : form.host?.ls_id ? form.host
-    : top && top.d_dlr != null && top.d_dlr <= AUTO_HOST_MAX_DDLR ? top : null;
-  const hostName = host && (form.host?.ls_id ? `host LS ${host.ls_id}` : `best-ranked host LS ${host.ls_id}`);
+  const g = absMagHostGroup(), entries = g ? [g.host, ...g.matches] : [];
+  const nameOf = (e) => (e === g.host ? `${g.who} ${e.name}` : `${e.name}, the same galaxy as the host`);
   const s = seldonFits(), [sKey, sFit] = s ? seldonShownFit(s) : [null, null], sz = sFit?.result?.redshift;
   const out = [];
   if (posZ(tns?.redshift)) out.push({ key: "tns", label: "TNS", z: posZ(tns.redshift), spec: true, source: `${tns.name} spec-z (TNS)` });
   if (yseZ) out.push({ key: "yse", label: "YSE PZ", z: yseZ, spec: true, source: "YSE PZ redshift" });
   if (posZ(tns?.host_redshift)) out.push({ key: "tns_host", label: "TNS host", z: posZ(tns.host_redshift), spec: true, source: "host spec-z (TNS)" });
-  if (host && posZ(host.z_spec)) out.push({ key: "host_spec", label: "host spec-z", z: posZ(host.z_spec), spec: true, source: `${hostName} spec-z` });
-  const eh = euclidHost(host), es = eh?.s, eName = es && `Euclid source ${String(es.object_id).slice(-7)} (${eh.why})`;
-  if (es && posZ(es.z_spec)) {
-    const doubt = [(es.z_spec_prob ?? 0) < EUCLID_SPEC_MIN_PROB ? `NISP probability only ${fmt(es.z_spec_prob, 2)}` : "",
-                   euclidZClash(es) ? `far from its photo-z ${fmt(es.z_phot)}` : ""].filter(Boolean).join("; ");
-    out.push({ key: "euclid_spec", label: `Euclid spec-z${doubt ? "?" : ""}`, z: posZ(es.z_spec), spec: true, doubt: doubt || null,
-      source: `${eName} NISP spec-z, probability ${fmt(es.z_spec_prob, 3)}${doubt ? ` (doubtful: ${doubt})` : ""}` });
+  for (const cat of ABSMAG_SPEC_ORDER) {
+    const e = entries.find((x) => x.catalog === cat && posZ(x.z_spec));
+    if (!e) continue;
+    const z = posZ(e.z_spec), name = HOST_CATALOGS[cat];
+    if (cat === "euclid_dr1") {
+      const doubt = [(e.z_spec_prob ?? 0) < EUCLID_SPEC_MIN_PROB ? `NISP probability only ${fmt(e.z_spec_prob, 2)}` : "",
+                     euclidZClash({ z_spec: e.z_spec, z_phot_70: e.z_phot_lo != null ? [e.z_phot_lo, e.z_phot_hi] : null }) ? `far from its photo-z ${fmt(e.z_phot)}` : ""]
+        .filter(Boolean).join("; ");
+      out.push({ key: "euclid_dr1_spec", label: `Euclid spec-z${doubt ? "?" : ""}`, z, spec: true, doubt: doubt || null,
+        source: `${nameOf(e)}: NISP spec-z, probability ${fmt(e.z_spec_prob, 3)}${doubt ? ` (doubtful: ${doubt})` : ""}` });
+      continue;
+    }
+    const what = cat === "simbad" ? "SIMBAD redshift (usually spectroscopic)" : cat === "milliquas" ? "Milliquas redshift" : "spec-z";
+    out.push({ key: `${cat}_spec`, label: `${name} spec-z`, z, spec: true, source: `${nameOf(e)}: ${what}` });
   }
-  if (host && posZ(host.z_phot_median)) out.push({ key: "host_phot", label: "host photo-z", kind: "photo-z", z: posZ(host.z_phot_median),
-    spec: false, source: `${hostName} photo-z`, lo: posZ(host.z_phot_l68), hi: posZ(host.z_phot_u68) });
-  if (es && posZ(es.z_phot)) out.push({ key: "euclid_phot", label: "Euclid photo-z", kind: "photo-z", z: posZ(es.z_phot), spec: false,
-    source: `${eName} photo-z`, lo: posZ(es.z_phot_70?.[0]), hi: posZ(es.z_phot_70?.[1]), interval: "70%" });
+  for (const cat of ABSMAG_PHOT_ORDER) {
+    const e = entries.find((x) => x.catalog === cat && posZ(x.z_phot));
+    if (!e) continue;
+    const kind = cat === "ned" ? (e.z_kind === "unknown" ? "NED z (kind not recorded)" : `NED z (${e.z_kind})`) : e.z_kind || "photo-z";
+    out.push({ key: `${cat}_phot`, label: `${HOST_CATALOGS[cat]} ${cat === "ned" ? "z" : "photo-z"}`, kind, z: posZ(e.z_phot),
+      spec: false, source: `${nameOf(e)}: ${kind}`, lo: posZ(e.z_phot_lo), hi: posZ(e.z_phot_hi), interval: cat === "euclid_dr1" ? "70%" : undefined });
+  }
   if (posZ(sz?.z)) out.push({ key: "seldon", label: "SELDON", kind: "SELDON z", z: posZ(sz.z), spec: false,
     source: `redshift SELDON infers from its ${seldonLabel(s, sKey)} fit (trained on simulated redshifts)`, lo: posZ(sz.lo), hi: posZ(sz.hi) });
   return out;
@@ -1319,7 +1330,6 @@ function renderField(ev) {
   $("#fov").textContent = `${fieldFov}″`;
   $("#zoom-in").disabled = fieldFov === FOV_LEVELS[0];
   $("#zoom-out").disabled = fieldFov === FOV_LEVELS[FOV_LEVELS.length - 1];
-  const chosen = form.host && form.host.ls_id;
   let svg = "";
   const scale = toPx(0, 0)[2];
   const dash = (c) => (c.sure ? "" : `stroke-dasharray="3 2"`);
@@ -1330,7 +1340,7 @@ function renderField(ev) {
     if (s.type === "PSF" || !s.a) {
       svg += `<circle class="src" data-ls="${s.ls_id}" cx="${x}" cy="${y}" r="5" fill="none" stroke="${color}" stroke-width="1.4" ${dash(c)}>${title}</circle>`;
     } else {
-      const isChosen = String(s.ls_id) === String(chosen);
+      const isChosen = hostIs("ls_dr10", s.ls_id);
       svg += `<ellipse class="src" data-ls="${s.ls_id}" cx="${x}" cy="${y}" rx="${Math.max(s.b * scale, 3)}" ry="${Math.max(s.a * scale, 3)}"
         transform="rotate(${-s.pa_deg} ${x} ${y})" fill="${isChosen ? "rgba(255,210,0,.25)" : "none"}" stroke="${isChosen ? "#ffd200" : color}" stroke-width="${isChosen ? 2.5 : 1.4}" ${isChosen ? "" : dash(c)}>
         ${title.replace("</title>", ` zphot=${fmt(s.z_phot_median)} dDLR=${fmt(s.d_dlr)}</title>`)}</ellipse>`;
@@ -1345,10 +1355,16 @@ function renderField(ev) {
     const [x, y] = toPx(h.d_east, h.d_north);
     svg += `<text class="rank" x="${x + 7}" y="${y - 7}">${i + 1}</text>`;
   });
-  const chosenSrc = (xm.legacy_survey || []).find((q) => String(q.ls_id) === String(chosen));
-  if (chosenSrc) {
-    const [x, y] = toPx(chosenSrc.d_east, chosenSrc.d_north);
-    svg += `<circle cx="${x}" cy="${y}" r="13" fill="none" stroke="#ffd200" stroke-width="2.5"/>`;
+  // your host, from whichever catalog, as a yellow ring; its matches in other catalogs as small dashed ones
+  const host = realHost();
+  if (host && host.d_east != null) {
+    const [x, y] = toPx(host.d_east, host.d_north);
+    svg += `<circle cx="${x}" cy="${y}" r="13" fill="none" stroke="#ffd200" stroke-width="2.5" pointer-events="none"><title>your host: ${esc(host.name)}</title></circle>`;
+    for (const m of host.matches || []) {
+      if (m.d_east == null) continue;
+      const [mx, my] = toPx(m.d_east, m.d_north);
+      svg += `<circle cx="${mx}" cy="${my}" r="8" fill="none" stroke="#ffd200" stroke-width="1.2" stroke-dasharray="2 2" pointer-events="none"><title>same galaxy as your host: ${esc(m.name)}</title></circle>`;
+    }
   }
   for (const g of xm.gaia || []) {
     const [x, y] = toPx(g.d_east, g.d_north);
@@ -1495,7 +1511,6 @@ async function updateAladin(ev) {
   if (aladin.removeLayers) aladin.removeLayers(); // clears overlays (catalogs), not the image layer
   aladinCats = [];
   const xm = ev.xmatch || {};
-  const chosen = form.host && String(form.host.ls_id);
   const mk = (name, color, shape, items) => {
     if (!items.length) return;
     const cat = A.catalog({ name, color, shape, sourceSize: 14, onClick: "showPopup" });
@@ -1503,7 +1518,7 @@ async function updateAladin(ev) {
     cat.addSources(items);
     aladinCats.push(cat);
   };
-  const ls = (xm.legacy_survey || []).filter((s) => String(s.ls_id) !== chosen).map((s) => ({ s, c: lsClass(s, xm) }));
+  const ls = (xm.legacy_survey || []).filter((s) => !hostIs("ls_dr10", s.ls_id)).map((s) => ({ s, c: lsClass(s, xm) }));
   const lit = literatureRows(xm).filter((o) => o.cat !== "gaia" && o.c.cls !== "other");
   const ra = (r) => r.ra ?? r.RAJ2000, dec = (r) => r.dec ?? r.DEJ2000;
   for (const [k, cls] of Object.entries(SRC_CLASSES)) {
@@ -1521,8 +1536,12 @@ async function updateAladin(ev) {
   }
   mk("Euclid strong lenses", "#ff8c1a", "circle", (eu.lenses || []).filter((l) => l.ra != null).map((l) => A.source(l.ra, l.dec, { name: l.name, match_radius: `${l.radius_arcsec}″` })));
   mk("Gaia DR3", SRC_CLASSES.star.color, "plus", (xm.gaia || []).map((g) => A.source(g.RA_ICRS, g.DE_ICRS, { name: "Gaia", G: fmt(g.Gmag), plx_snr: fmt(g.plx_snr, 1), pm_snr: fmt(g.pm_snr, 1) })));
-  const host = ls.find((s) => String(s.ls_id) === chosen);
-  if (host) mk("your host", "#ffd200", "square", [A.source(host.ra, host.dec, { name: "host", ls_id: String(host.ls_id) })]);
+  const host = realHost();
+  if (host) {
+    const ra = host.ra ?? ev.ra + host.d_east / 3600 / Math.cos((ev.dec * Math.PI) / 180), dec = host.dec ?? ev.dec + host.d_north / 3600;
+    mk("your host", "#ffd200", "square", [A.source(ra, dec, { name: `host: ${host.name}`, catalog: HOST_CATALOGS[host.catalog],
+      matches: (host.matches || []).map((m) => m.name).join(", ") || "none" })]);
+  }
 }
 
 const PICK_RADIUS_PX = 30;
@@ -1567,17 +1586,199 @@ function attachHostPicker(xm, ev) {
     const o = nearest(e);
     if (!o) return;
     if (o.euclid) { pickEuclid(ev, o.s.object_id, true); return; }
-    const same = form.host && String(form.host.ls_id) === String(o.s.ls_id);
-    setHost(same ? null : hostFrom(o.s)); // clicking the chosen host again clears it
+    setHost(hostIs("ls_dr10", o.s.ls_id) ? null : hostFrom(o.s)); // clicking the chosen host again clears it
   };
 }
 
-function hostFrom(s) {
-  // the label keeps the chosen host whole: a labeled object's crossmatch keeps only its best-ranked host
-  return { catalog: "ls_dr10", ls_id: String(s.ls_id), ra: s.ra, dec: s.dec, sep: s.sep, d_dlr: s.d_dlr, type: s.type,
-           mag_g: s.mag_g, mag_r: s.mag_r, mag_z: s.mag_z, shape_r: s.shape_r, z_phot_median: s.z_phot_median,
-           z_phot_l68: s.z_phot_l68, z_phot_u68: s.z_phot_u68, z_spec: s.z_spec };
+// ---------- the host, from any galaxy catalog, and its matches in the other catalogs ----------
+// The host is one source the labeler picks from a catalog that lists galaxies (HOST_CATALOGS_PICKABLE). The same
+// galaxy's entries in the other catalogs are its matches: found on their own when exactly one entry of a catalog lies
+// within hostMatchRadius of the host (a non-star; where a catalog has several, a single galaxy- or AGN-typed one, or the
+// nearest when clearly nearer, autoMatches),
+// and added or dropped by hand with the tables' buttons. The label keeps all of it whole (entryOf), since a labeled
+// object's crossmatch keeps only its best-ranked Legacy Survey host. A host saved before matches existed is
+// {catalog: "ls_dr10", ls_id, ...} and reads as one with no matches (normalizeHost).
+const HOST_CATALOGS = { ls_dr10: "LS", euclid_dr1: "Euclid", ned: "NED", simbad: "SIMBAD", gaia_dr3: "Gaia DR3",
+                        milliquas: "Milliquas", ps1: "PS1" };
+const HOST_CATALOGS_PICKABLE = new Set(["ls_dr10", "euclid_dr1", "ned", "simbad"]);
+const HOST_MATCH_MIN_ARCSEC = 1.0, HOST_MATCH_MAX_ARCSEC = 5.0, HOST_MATCH_SIZE_FRACTION = 0.5, HOST_MATCH_CLEAR = 0.5;
+
+const raOf = (r) => r.ra ?? r.RA_ICRS ?? r.RAJ2000, decOf = (r) => r.dec ?? r.DE_ICRS ?? r.DEJ2000;
+// a row's offset from the alert in arcsec (east, north): its own, else from its position
+function offsetOf(r, ev) {
+  if (r.d_east != null && r.d_north != null) return [r.d_east, r.d_north];
+  const ra = raOf(r), dec = decOf(r);
+  if (ra == null || dec == null) return null;
+  const cosd = Math.cos((ev.dec * Math.PI) / 180);
+  return [(((ra - ev.ra + 540) % 360) - 180) * cosd * 3600, (dec - ev.dec) * 3600];
 }
+const apart = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : Infinity);
+
+// Every catalog entry the evidence holds, as { catalog, id, r }
+function catalogRows(ev) {
+  const xm = ev?.xmatch || {}, on = (d) => (d && !d.off ? d.sources || [] : []);
+  return [
+    ...((xm.legacy_survey || []).length ? xm.legacy_survey : xm.host_candidates || []).map((r) => ({ catalog: "ls_dr10", id: String(r.ls_id), r })),
+    ...on(ev?.euclid).map((r) => ({ catalog: "euclid_dr1", id: String(r.object_id), r })),
+    ...(xm.ned || []).map((r) => ({ catalog: "ned", id: String(r.name), r })),
+    ...(xm.simbad || []).map((r) => ({ catalog: "simbad", id: String(r.main_id), r })),
+    ...(xm.gaia || []).map((r) => ({ catalog: "gaia_dr3", id: String(r.Source), r })),
+    ...(xm.milliquas || []).map((r) => ({ catalog: "milliquas", id: String(r.Name), r })),
+    ...(xm.ps1 || []).map((r) => ({ catalog: "ps1", id: String(r.objID), r })),
+  ];
+}
+
+// The class a catalog gives an entry (the vetter's star/galaxy/AGN chips)
+function entryClass(catalog, r, ev) {
+  if (catalog === "ls_dr10") return lsClass(r, ev?.xmatch || {});
+  if (catalog === "euclid_dr1") return srcClass("euclid", r);
+  if (catalog === "gaia_dr3") return srcClass("gaia", r);
+  if (catalog === "ps1") return { cls: "other", sure: false, why: "PS1 detection (no class)" };
+  return srcClass(catalog, r);
+}
+
+// What the label keeps of an entry: its name, position, class, redshift (z_kind: spec, photo-z, or what the catalog
+// calls it) and size, whatever the catalog. Legacy Survey entries keep their own field names too, as hosts always had.
+function entryOf(catalog, r, ev) {
+  const off = offsetOf(r, ev) || [null, null], c = entryClass(catalog, r, ev);
+  const e = { catalog, ra: raOf(r) ?? null, dec: decOf(r) ?? null, sep: r.sep ?? Math.hypot(off[0], off[1]),
+              d_east: off[0], d_north: off[1], cls: c.cls, cls_sure: !!c.sure };
+  const z = (spec, phot, lo, hi) => Object.assign(e, { z_spec: spec ?? null, z_phot: phot ?? null, z_phot_lo: lo ?? null, z_phot_hi: hi ?? null });
+  if (catalog === "ls_dr10") {
+    Object.assign(e, { id: String(r.ls_id), name: `LS ${r.ls_id}`, type: r.type, d_dlr: r.d_dlr ?? null, size_arcsec: r.shape_r ?? null,
+      ls_id: String(r.ls_id), mag_g: r.mag_g, mag_r: r.mag_r, mag_z: r.mag_z, shape_r: r.shape_r,
+      z_phot_median: r.z_phot_median, z_phot_l68: r.z_phot_l68, z_phot_u68: r.z_phot_u68 });
+    z(r.z_spec, r.z_phot_median, r.z_phot_l68, r.z_phot_u68);
+  } else if (catalog === "euclid_dr1") {
+    Object.assign(e, { id: String(r.object_id), name: `Euclid ${r.object_id}`, type: r.survey, phz_class: r.phz_class,
+      size_arcsec: r.semimajor_arcsec ?? null, mag_vis: r.mag_vis, mag_h: r.mag_h, z_spec_prob: r.z_spec_prob ?? null });
+    z(r.phz_class === "star" ? null : r.z_spec, r.z_phot, r.z_phot_70?.[0], r.z_phot_70?.[1]);
+  } else if (catalog === "ned") {
+    // NED's redshift flag: it adds PHOT or EST to mark a non-spectroscopic redshift, so no flag reads as spectroscopic;
+    // codes its help doesn't define (SLS, ":", "?") stay unconfirmed, and rows cached before the flag was fetched say
+    // nothing (z_kind "unknown"). Only a spectroscopic one goes with the spec-z's.
+    const flag = r.z_flag === undefined ? null : String(r.z_flag || "").trim();
+    const kind = flag === null ? "unknown" : !flag ? "spec" : /^PHOT/i.test(flag) ? "photo-z" : /^EST/i.test(flag) ? "estimate"
+      : `flag ${flag}, unconfirmed`;
+    Object.assign(e, { id: String(r.name), name: String(r.name), type: r.type, z_kind: posZ(r.z) ? kind : null });
+    z(kind === "spec" ? r.z : null, kind === "spec" ? null : r.z);
+  } else if (catalog === "simbad") {
+    Object.assign(e, { id: String(r.main_id), name: String(r.main_id), type: r.otype });
+    z(r.rvz_redshift);
+  } else if (catalog === "gaia_dr3") {
+    Object.assign(e, { id: String(r.Source), name: `Gaia DR3 ${r.Source}`, mag_g: r.Gmag, plx_snr: r.plx_snr, pm_snr: r.pm_snr });
+  } else if (catalog === "milliquas") {
+    Object.assign(e, { id: String(r.Name), name: String(r.Name), type: r.Type });
+    z(r.z);
+  } else if (catalog === "ps1") {
+    Object.assign(e, { id: String(r.objID), name: `PS1 ${r.objID}`, mag_g: r.gmag, mag_r: r.rmag, mag_i: r.imag, mag_z: r.zmag });
+  }
+  return e;
+}
+
+function normalizeHost(h) {
+  if (!h || h.hostless || h.id) return h ? { matches: [], dropped: [], ...h } : h;
+  // saved before hosts came from more than Legacy Survey
+  return { ...h, catalog: h.catalog || "ls_dr10", id: String(h.ls_id), name: `LS ${h.ls_id}`, size_arcsec: h.shape_r ?? null,
+           z_phot: h.z_phot_median ?? null, z_phot_lo: h.z_phot_l68 ?? null, z_phot_hi: h.z_phot_u68 ?? null, matches: [], dropped: [] };
+}
+
+const realHost = () => (form.host && !form.host.hostless && form.host.id ? form.host : null);
+const hostIs = (catalog, id) => { const h = realHost(); return !!h && h.catalog === catalog && String(h.id) === String(id); };
+const hostMatch = (catalog, id) => (realHost()?.matches || []).find((m) => m.catalog === catalog && String(m.id) === String(id));
+
+// how far a catalog entry may lie from the host and still be the same galaxy: half its size (LS half-light radius,
+// Euclid semi-major axis; for a NED or SIMBAD host, those of the LS or Euclid galaxy within 2" of it), within
+// HOST_MATCH_MIN_ARCSEC..HOST_MATCH_MAX_ARCSEC
+function hostMatchRadius(host, rows) {
+  let size = host.size_arcsec;
+  if (!size) {
+    const at = [host.d_east, host.d_north];
+    const twin = rows.filter((o) => (o.catalog === "ls_dr10" || o.catalog === "euclid_dr1") && apart(offsetOf(o.r, cur?.evidence), at) <= 2)
+      .sort((a, b) => apart(offsetOf(a.r, cur?.evidence), at) - apart(offsetOf(b.r, cur?.evidence), at))[0];
+    size = twin && (twin.r.shape_r ?? twin.r.semimajor_arcsec);
+  }
+  return Math.min(Math.max(HOST_MATCH_SIZE_FRACTION * (size || 0), HOST_MATCH_MIN_ARCSEC), HOST_MATCH_MAX_ARCSEC);
+}
+
+// the entries of the other catalogs that are the host on their own (see the top of this section)
+function autoMatches(host, ev) {
+  const rows = catalogRows(ev), R = hostMatchRadius(host, rows), at = [host.d_east, host.d_north];
+  const byCat = {};
+  for (const o of rows) {
+    if (o.catalog === host.catalog) continue;
+    const off = offsetOf(o.r, ev);
+    if (apart(off, at) > R) continue;
+    const c = entryClass(o.catalog, o.r, ev);
+    if (c.cls === "star" && c.sure) continue;  // a star in front of the galaxy, not the galaxy
+    (byCat[o.catalog] ||= []).push({ o, c, d: apart(off, at) });
+  }
+  const out = [];
+  for (const list of Object.values(byCat)) {
+    let pick = list.length === 1 ? list : list.filter((x) => x.c.cls === "galaxy" || x.c.cls === "agn");
+    // a deeper catalog (Euclid) often splits one Legacy Survey galaxy in two: the nearest still counts when it is at
+    // most HOST_MATCH_CLEAR as far as the next
+    if (pick.length > 1) {
+      pick.sort((a, b) => a.d - b.d);
+      pick = pick[0].d <= HOST_MATCH_CLEAR * pick[1].d ? [pick[0]] : [];
+    }
+    if (pick.length === 1) out.push({ ...entryOf(pick[0].o.catalog, pick[0].o.r, ev), sep_host: pick[0].d, auto: true });
+  }
+  return out;
+}
+
+// the host's matches again, now that more catalogs may have loaded: its hand-made ones and drops stay
+function refreshHostMatches(ev) {
+  const h = realHost();
+  if (!h || !ev) return;
+  const key = (m) => `${m.catalog}:${m.id}`, dropped = new Set((h.dropped || []).map(key));
+  const manual = (h.matches || []).filter((m) => !m.auto);
+  const taken = new Set(manual.map((m) => m.catalog));
+  h.matches = [...manual, ...autoMatches(h, ev).filter((m) => !dropped.has(key(m)) && !taken.has(m.catalog))];
+}
+
+// a host from a catalog row (setHost then finds its matches)
+const hostFrom = (s, catalog = "ls_dr10") => ({ ...entryOf(catalog, s, cur?.evidence), matches: [], dropped: [] });
+
+// The tables' host column: make a source the host, or say whether it is the host's galaxy in its own catalog
+function hostCell(catalog, id, canHost = true) {
+  const h = realHost(), d = `data-cat="${esc(catalog)}" data-id="${esc(id)}"`;
+  if (hostIs(catalog, id)) return `<button class="small on host-act" data-act="unset" ${d} title="Your host; click to unset it">host ✓</button>`;
+  if (h && h.catalog !== catalog) {
+    const m = hostMatch(catalog, id);
+    if (m) return `<button class="small on host-act" data-act="drop" ${d} title="${m.auto
+      ? `Found on its own: the one ${esc(HOST_CATALOGS[catalog])} entry within ${fmt(hostMatchRadius(h, catalogRows(cur?.evidence)), 1)}″ of your host`
+      : "You marked it as your host's galaxy"}; click if it is not the same galaxy">${m.auto ? "same (auto)" : "same ✓"}</button>`;
+    return `<button class="small host-act" data-act="add" ${d} title="Mark it as the same galaxy as your host, ${esc(h.name)} (one per catalog)">same?</button>`;
+  }
+  if (canHost && HOST_CATALOGS_PICKABLE.has(catalog)) return `<button class="small host-act" data-act="set" ${d} title="Make this the host">set host</button>`;
+  return `<span class="muted">—</span>`;
+}
+// a SIMBAD or NED entry can be the host only when its type is a galaxy (or an AGN, which sits in one)
+const litHostable = (cat, r) => ["galaxy", "agn"].includes(srcClass(cat, r).cls);
+const hostRowClass = (catalog, idOf) => (r) => (hostIs(catalog, idOf(r)) ? " is-host" : hostMatch(catalog, idOf(r)) ? " is-match" : "");
+
+// the host buttons, in the capture phase so a row's own click (marking a Euclid or Gaia source) doesn't fire too
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".host-act");
+  if (!b || !cur) return;
+  e.stopPropagation();
+  const { act, cat, id } = b.dataset, ev = cur.evidence, h = realHost();
+  const o = catalogRows(ev).find((x) => x.catalog === cat && x.id === id);
+  if (act === "set") { if (o) setHost(hostFrom(o.r, cat)); return; }
+  if (act === "unset") { setHost(null); return; }
+  if (!h) return;
+  const same = (m) => m.catalog === cat && String(m.id) === String(id);
+  if (act === "add" && o) {
+    h.matches = (h.matches || []).filter((m) => m.catalog !== cat);  // one entry per catalog
+    h.dropped = (h.dropped || []).filter((m) => !same(m));
+    h.matches.push({ ...entryOf(cat, o.r, ev), sep_host: apart(offsetOf(o.r, ev), [h.d_east, h.d_north]), auto: false });
+  } else if (act === "drop") {
+    h.matches = (h.matches || []).filter((m) => !same(m));
+    (h.dropped ||= []).push({ catalog: cat, id });
+  }
+  setHost(h);
+}, true);
 
 // Crossmatch tables show their first (nearest) XM_SHOWN rows; "show more" opens one for the object on screen,
 // and it stays open as the crossmatch re-renders (picking a host). A chosen host row always shows.
@@ -1649,7 +1850,6 @@ function renderXmatch(ev) {
   html += yseArchivesLine(ev.yse_archives);
   html += `<div id="skybot-out" style="font-size:12px">${renderSkybot(ev.skybot)}</div>`;
   html += classSummary(xm, ev);
-  const chosen = form.host && form.host.ls_id;
   const clsCol = (cat) => ["class", (r) => classChip(cat === "ls" ? lsClass(r, xm) : srcClass(cat, r))];
   // A catalog with matches gets its table; the rest share two lines: those with nothing within the radius,
   // and those that failed or timed out, grouped by what went wrong.
@@ -1668,10 +1868,12 @@ function renderXmatch(ev) {
     clsCol("ls"), ["ls_id", (r) => String(r.ls_id).slice(-7)], ["type", (r) => `<span title="${esc(typeTitle(LS_TYPES, r.type))}">${esc(r.type ?? "")}</span>`], ["sep″", "sep", 1], ["dDLR", "d_dlr", 2],
     ["r", "mag_r", 2], ["z_phot", (r) => `${fmt(r.z_phot_median)} <span class="muted">[${fmt(r.z_phot_l68)}–${fmt(r.z_phot_u68)}]</span>`],
     ["z_spec", "z_spec", 4],
-  ], { id: "hosts", rowClass: (r) => "clickable" + (String(r.ls_id) === String(chosen) ? " chosen" : "") });
+    ["host", (r) => hostCell("ls_dr10", String(r.ls_id))],
+  ], { id: "hosts", rowClass: (r) => "clickable" + (hostIs("ls_dr10", r.ls_id) ? " chosen" : hostRowClass("ls_dr10", (x) => String(x.ls_id))(r)) });
   section("Gaia DR3", "Gaia", "gaia", xm.gaia, [
     clsCol("gaia"), ["sep″", "sep", 1], ["G", "Gmag", 2], ["BP-RP", "BP-RP", 2], ["plx S/N", "plx_snr", 1], ["pm S/N", "pm_snr", 1], ["RUWE", "RUWE", 2],
-  ], { id: "gaia" });
+    ["host", (r) => hostCell("gaia_dr3", String(r.Source))],
+  ], { id: "gaia", rowClass: hostRowClass("gaia_dr3", (r) => String(r.Source)) });
   const antZ = ev.ztf_object_id;
   if (xm.ztf !== undefined && !off.has("ztf")) {
     const near = (xm.ztf || []).filter((o) => o.sep <= 2);
@@ -1683,10 +1885,16 @@ function renderXmatch(ev) {
       ["", (r) => (r.oid === antZ ? `<span class="pill">ANTARES assoc</span>` : "")],
     ], { id: "ztf" });
   }
-  section("Milliquas", "Milliquas", "milliquas", xm.milliquas, [clsCol("milliquas"), ["sep″", "sep", 1], ["name", "Name"], ["type", "Type"], ["z", "z", 3], ["Qpct", "Qpct", 0]], { id: "milliquas" });
-  section("SIMBAD", "SIMBAD", "simbad", xm.simbad, [clsCol("simbad"), ["sep″", "sep", 1], ["id", "main_id"], ["otype", "otype"], ["z", "rvz_redshift", 4]], { id: "simbad" });
-  section("NED", "NED", "ned", xm.ned, [clsCol("ned"), ["sep″", "sep", 1], ["name", "name"], ["type", "type"], ["z", "z", 4]], { id: "ned" });
-  section("PS1", "PS1", "ps1", xm.ps1, [["sep″", "sep", 1], ["g", "gmag"], ["r", "rmag"], ["i", "imag"], ["z", "zmag"]], { id: "ps1" });
+  section("Milliquas", "Milliquas", "milliquas", xm.milliquas, [clsCol("milliquas"), ["sep″", "sep", 1], ["name", "Name"], ["type", "Type"], ["z", "z", 3], ["Qpct", "Qpct", 0],
+    ["host", (r) => hostCell("milliquas", String(r.Name))]], { id: "milliquas", rowClass: hostRowClass("milliquas", (r) => String(r.Name)) });
+  section("SIMBAD", "SIMBAD", "simbad", xm.simbad, [clsCol("simbad"), ["sep″", "sep", 1], ["id", "main_id"], ["otype", "otype"], ["z", "rvz_redshift", 4],
+    ["host", (r) => hostCell("simbad", String(r.main_id), litHostable("simbad", r))]], { id: "simbad", rowClass: hostRowClass("simbad", (r) => String(r.main_id)) });
+  // NED's redshift flag (entryOf says how it's read), on hover
+  const nedZ = (r) => r.z == null ? "—" : `<span title="${r.z_flag === undefined ? "kind not recorded (cached before NED's flag was fetched)" : r.z_flag ? `NED flag ${esc(r.z_flag)}: ${/^PHOT/i.test(r.z_flag) ? "photometric" : /^EST/i.test(r.z_flag) ? "estimated" : "not defined in NED's help, so unconfirmed"}` : "no NED flag: spectroscopic"}">${fmt(r.z, 4)}${r.z_flag ? ` <span class="muted">${esc(String(r.z_flag).toLowerCase())}</span>` : ""}</span>`;
+  section("NED", "NED", "ned", xm.ned, [clsCol("ned"), ["sep″", "sep", 1], ["name", "name"], ["type", "type"], ["z", nedZ],
+    ["host", (r) => hostCell("ned", String(r.name), litHostable("ned", r))]], { id: "ned", rowClass: hostRowClass("ned", (r) => String(r.name)) });
+  section("PS1", "PS1", "ps1", xm.ps1, [["sep″", "sep", 1], ["g", "gmag"], ["r", "rmag"], ["i", "imag"], ["z", "zmag"],
+    ["host", (r) => hostCell("ps1", String(r.objID))]], { id: "ps1", rowClass: hostRowClass("ps1", (r) => String(r.objID)) });
   for (const [k, v] of Object.entries(errors)) (failed[v] ||= []).push(k);  // any other catalog's error
   // what had nothing, was switched off or failed goes at the bottom of the card, below Euclid (#xmatch-notes)
   let notes = "";
@@ -1697,7 +1905,8 @@ function renderXmatch(ev) {
   for (const [why, names] of Object.entries(failed)) notes += `<div class="xm-empty err"><b>${names.join(" · ")}:</b> ${esc(why)}</div>`;
   $("#xmatch").innerHTML = html;
   $("#xmatch-notes").innerHTML = notes;
-  $("#xmatch").querySelectorAll('table[data-t="hosts"] tr[data-i]').forEach((tr) => (tr.onclick = () => {
+  $("#xmatch").querySelectorAll('table[data-t="hosts"] tr[data-i]').forEach((tr) => (tr.onclick = (e) => {
+    if (e.target.closest("button, a, details")) return;
     setHost(hostFrom(xm.host_candidates[+tr.dataset.i]));
     renderXmatch(ev);
   }));
@@ -1768,7 +1977,8 @@ function renderEuclid(ev) {
         ["z_phot", (r) => `${fmt(r.z_phot)} <span class="muted">[${fmt(r.z_phot_70?.[0])}–${fmt(r.z_phot_70?.[1])}]</span>`],
         ["z_spec", zs],
         ["spec", (r) => r.spectrum_id ? `<button class="small eu-spec" data-src="${esc(r.spectrum_id)}">${euclidSpec.source === r.spectrum_id ? "hide" : "plot"}</button>` : `<span class="muted">—</span>`],
-      ], { id: "euclid", rowClass: (r) => "clickable" + (r.object_id === euclidSpec.picked ? " chosen" : "") });
+        ["host", (r) => hostCell("euclid_dr1", String(r.object_id), r.phz_class !== "star")],
+      ], { id: "euclid", rowClass: (r) => "clickable" + (r.object_id === euclidSpec.picked ? " chosen" : "") + hostRowClass("euclid_dr1", (x) => String(x.object_id))(r) });
     }
   }
   html += `<div id="euclid-spec"></div><div id="euclid-img"></div>`;
