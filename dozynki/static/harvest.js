@@ -351,7 +351,7 @@ const Harvest = (() => {
         <g class="flying" transform="translate(0 -88)">${straw}</g>
       </g>
     </svg>`;
-    const what = find.type ? ` (${esc(find.type)})` : "";
+    const what = (find.type ? ` (${esc(find.type)})` : "") + (find.on ? `, on ${esc(find.on)}, which you just labeled` : "");
     const caption = rare
       ? `Once in a lifetime: a needle in the haystack! <b>${esc(find.name)}</b>${what}`
       : `Found a needle in the haystack: <b>${esc(find.name)}</b>${what}`;

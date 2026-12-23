@@ -40,7 +40,7 @@ CREATE TABLE IF NOT EXISTS labels (
     notes        TEXT,
     labeler      TEXT,
     created_at   TEXT NOT NULL,
-    snapshot     TEXT,                 -- JSON: what the labeler saw (n alerts, last mjd, fetch times)
+    snapshot     TEXT,                 -- JSON: what the labeler saw (n alerts, last mjd, fetch times, sources that came late)
     app_version  TEXT
 );
 CREATE INDEX IF NOT EXISTS labels_object ON labels(object_id);
@@ -592,6 +592,10 @@ def add_label(row):
     cols = ",".join(row)
     marks = ",".join("?" * len(row))
     return execute(f"INSERT INTO labels ({cols}) VALUES ({marks})", tuple(row.values())).lastrowid
+
+
+def set_snapshot(label_id, snapshot):
+    execute("UPDATE labels SET snapshot = ? WHERE id = ?", (json.dumps(snapshot), label_id))
 
 
 def labels_for(object_id, labeler):

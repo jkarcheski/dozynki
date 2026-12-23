@@ -3,6 +3,7 @@ import html
 import io
 import json
 import re
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -836,8 +837,12 @@ def post_label(body: Label, request: Request):
         phase = "revealed"
     else:
         phase = "blind" if _blind(request) else "unblinded"
-    raw = assemble.load(body.object_id, off=switches.off(who))
-    snap = assemble.snapshot(assemble.evidence(body.object_id, raw)) | {"blind_mode": _blind(request)}
+    # saved at once, on what has arrived: _finish_label adds the rest to the record, marked late
+    off = switches.off(who)
+    assemble.load_antares(body.object_id)
+    raw = assemble._gather(body.object_id)
+    late = assemble.missing(body.object_id, raw, off)
+    snap = assemble.snapshot(assemble.evidence(body.object_id, raw), late) | {"blind_mode": _blind(request)}
     label_id = db.add_label(
         {
             "object_id": body.object_id,
@@ -857,21 +862,65 @@ def post_label(body: Label, request: Request):
         }
     )
     db.set_status(body.object_id, who, "watch" if WATCH_FLAG in body.flags else "labeled")
-    # what can be looked up again goes now it's labeled: the Legacy Survey list and the archival points
-    assemble.slim_in_background(body.object_id, search_archival="archival" not in switches.off(who))
-    # A transient label on a known SN / TNS object (or a TDE or nova) is a needle in the haystack.
-    # Any other label on an object ANTARES matched to TNS caches the match too, for the compare page's TNS source.
-    found = None
     first_transient = body.klass == "transient" and not any(l["klass"] == "transient" for l in previous)  # once per object
-    if first_transient or (tns.listed(raw["antares"]["data"])
-                           and tns.stale(db.cache_get(body.object_id, "tns"), raw["antares"]["data"])):
+    if first_transient:
+        _needles[label_id] = {"labeler": who, "done": False, "needle": None}
+    threading.Thread(target=_finish_label, args=(label_id, body.object_id, snap, off, first_transient), daemon=True).start()
+    return {"id": label_id, "phase": phase, "needle_pending": first_transient}
+
+
+_needles = {}  # label id -> whether a first transient label found a needle, until the vetter has asked (label_needle)
+SLIM_AFTER = 3  # seconds after an object's sources are in: the vetter polls every second, and shows the full lists
+
+
+def _finish_label(label_id, object_id, snap, off, first_transient):
+    """What a label doesn't wait for: the sources still loading when it was committed (their fetch times go in its
+    snapshot, which already lists them as late), the TNS match, and dropping what can be looked up again."""
+    found = None
+    try:
         try:
-            matches = tns.tns_for(body.object_id, raw["antares"]["data"]["locus_id"])
-        except Exception:
-            matches = []  # the next "Check TNS" picks it up
+            raw = assemble.load(object_id, off=off)
+        except Exception as e:  # a source failed: record the ones that came
+            print(f"[label] {object_id}: {type(e).__name__}: {e}")
+            raw = assemble._gather(object_id)
+        if snap["late"]:
+            came = {k: (raw[k] or {}).get("fetched_at") for k in snap["late"]}
+            db.set_snapshot(label_id, snap | {"fetched_at": snap["fetched_at"] | came})
+        # A transient label on a known SN / TNS object (or a TDE or nova) is a needle in the haystack.
+        # Any other label on an object ANTARES matched to TNS caches the match too, for the compare page's TNS source.
+        ant = raw["antares"]["data"]
+        if first_transient or (tns.listed(ant) and tns.stale(db.cache_get(object_id, "tns"), ant)):
+            try:
+                matches = tns.tns_for(object_id, ant["locus_id"])
+            except Exception:
+                matches = []  # the next "Check TNS" picks it up
+            if first_transient:
+                found = needle.needle((raw["xmatch"] or {}).get("data") or {}, matches)
+    except Exception as e:
+        print(f"[label] {object_id}: {type(e).__name__}: {e}")
+    finally:
         if first_transient:
-            found = needle.needle((raw["xmatch"] or {}).get("data") or {}, matches)
-    return {"id": label_id, "phase": phase, "needle": found}
+            _needles[label_id] |= {"done": True, "needle": found}
+    # what can be looked up again goes now it's labeled: the Legacy Survey list and the archival points. Not while
+    # the vetter may still be waiting to show them.
+    if snap["late"] or assemble.loading(object_id):
+        for _ in range(180):
+            if not assemble.loading(object_id):
+                break
+            time.sleep(1)
+        time.sleep(SLIM_AFTER)
+    assemble.slim_in_background(object_id, search_archival="archival" not in off)
+
+
+@app.get("/api/label/{label_id}/needle")
+def label_needle(label_id: int, request: Request):
+    """Whether a first transient label was on a known transient (needle.py), once its TNS lookup is done."""
+    hit = _needles.get(label_id)
+    if hit is None or hit["labeler"] != _who(request):
+        raise HTTPException(404, "no needle being looked for")
+    if hit["done"]:
+        _needles.pop(label_id, None)
+    return {"done": hit["done"], "needle": hit["needle"]}
 
 
 @app.post("/api/watch/recheck")

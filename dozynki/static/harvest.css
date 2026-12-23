@@ -127,6 +127,8 @@
 .tractor-load svg { width: 64px; height: auto; overflow: visible; }
 .tractor-load.small { flex-direction: row; justify-content: flex-start; padding: 4px 0; gap: 6px; }
 .tractor-load.small svg { width: 26px; }
+.phase .tractor-load { padding: 0; }  /* in the vetter's bottom bar, which keeps its height */
+.phase .tractor-load svg { width: 20px; }
 .tractor-load .chug { animation: chug .3s ease-in-out infinite alternate; }
 @keyframes chug { to { transform: translateY(-1.2px); } }
 .tractor-load .wheel { animation: roll 1.1s linear infinite; }

@@ -471,6 +471,11 @@ SLOW = {"alerce": "ALeRCE", "fink": "Fink", "babamul": "Babamul", "xmatch": "cro
         "euclid": "Euclid"}
 
 
+def missing(object_id, raw, off):
+    """The kinds load() would still fetch for raw (from _gather), given what the labeler switched off."""
+    return [kind for kind in SLOW if raw[kind] is None and kind not in off]
+
+
 def quick(object_id, labeler):
     """What the vetter can show at once: the ANTARES light curve and cutouts (fetched if need be) and whatever
     else is already cached, plus the names of what isn't yet; load() and with_profile() fetch the rest."""
@@ -484,8 +489,7 @@ def quick(object_id, labeler):
                   else {"data": {"enabled": False}, "fetched_at": None})
     raw["lasair"] = db.cache_get(object_id, "lasair") or (None if lasair.token_for(labeler)
                                                           else {"data": {"enabled": False}, "fetched_at": None})
-    pending = ([name for kind, name in SLOW.items()
-                if raw[kind] is None and kind not in off]
+    pending = ([SLOW[kind] for kind in missing(object_id, raw, off)]
                + (["YSE PZ"] if raw["yse"] is None and "yse" not in off else [])
                + (["Lasair"] if raw["lasair"] is None and "lasair" not in off else [])
                + (["Legacy Survey"] if ((raw["xmatch"] or {}).get("data") or {}).get("ls_trimmed")
@@ -696,7 +700,9 @@ def _yse_opinion(y):
         "fields": {k: header[k] for k in yse.HEADER_FIELDS if header.get(k) not in (None, "", "None", "[]")}}
 
 
-def snapshot(ev):
+def snapshot(ev, late=()):
+    """What a label records of the evidence it was made on. late: the kinds that hadn't arrived when it was committed;
+    the counts leave them out, and their fetch times are filled in once they arrive (app._finish_label)."""
     dets = [p for p in ev["points"] if p["kind"] == "detection"]
     return {
         "n_lsst_det": sum(p["survey"] == "lsst" for p in dets),
@@ -705,4 +711,5 @@ def snapshot(ev):
         "first_mjd": min((p["mjd"] for p in dets), default=None),
         "last_mjd": max((p["mjd"] for p in dets), default=None),
         "fetched_at": ev["fetched_at"],
+        "late": list(late),
     }

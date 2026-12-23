@@ -187,6 +187,10 @@ function renderForm() {
 
 function onKey(e) {
   if ($("#list-dialog").open || $("#sources-dialog").open) return;
+  if (committing) {  // nothing else happens to an object while its label is being saved
+    if (e.key === "Enter") e.preventDefault();
+    return;
+  }
   if (e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
   if (e.target.tagName === "INPUT" && e.target.type !== "checkbox") {
     if (e.key === "Enter" && e.target.id === "notes") commit();
@@ -661,8 +665,18 @@ async function doExport() {
 }
 
 async function next() {
+  $("#lc").innerHTML = Harvest.loading("Finding the next object…");
+  try {
+    await openNext();
+  } catch (e) {
+    toast("Couldn't get the next object: " + e.message, 6000);
+    if (cur) renderLightcurve(cur.evidence);  // still on this one
+    else $("#lc").innerHTML = `<div class="loading err">Couldn't get the next object: ${esc(e.message)}</div>`;
+  }
+}
+
+async function openNext() {
   const exclude = cur && !cur.labels.length ? [...skipped, cur.evidence.object_id] : skipped;
-  if (!cur) $("#lc").innerHTML = Harvest.loading("Finding the next object…");  // the first, or after a skip
   const r = await api(`/api/next?exclude=${encodeURIComponent(exclude.join(","))}&${filterQuery()}`);
   if (filtersActive()) $("#f-matching").textContent = `${r.n_matching} of ${r.n_pending} pending match`;
   renderModeStatus(r);
@@ -779,7 +793,7 @@ function renderPending(pending, error) {
   el.className = error ? "pending-note err" : "pending-note";
   el.textContent = !pending.length ? ""
     : error ? `Couldn't load ${pending.join(", ")}: ${error}. Reload to try again.`
-    : `Still loading ${pending.join(", ")}. A label committed now won't include it.`;
+    : `Still loading ${pending.join(", ")}. You can label without waiting.`;
 }
 
 // Render an object's data: first from the quick response, then again as each other source arrives (first = false),
@@ -2714,34 +2728,60 @@ async function loadArchival() {
 
 // ---------- commit ----------
 
+// Whether that first transient label was on a known one: the server looks TNS up after saving, so ask until it knows.
+// By then another object may be open, so the needle says which it was.
+async function findNeedle(labelId, oid) {
+  for (let i = 0; i < 120; i++) {
+    let r;
+    try { r = await api(`/api/label/${labelId}/needle`); } catch { return; }
+    if (r.done) {
+      if (r.needle) Harvest.needle({ ...r.needle, on: cur?.evidence.object_id === oid ? "" : oid });
+      return;
+    }
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
+}
+
+let committing = false;
+
 async function commit() {
-  if (!cur || !form.klass) return;
+  if (!cur || !form.klass || committing) return;
+  const oid = cur.evidence.object_id, klass = form.klass;
   const body = {
-    object_id: cur.evidence.object_id, klass: form.klass, alt_classes: [...form.alts], subclass: form.subclass,
+    object_id: oid, klass, alt_classes: [...form.alts], subclass: form.subclass,
     confidence: form.confidence, flags: [...form.flags], host: form.host, notes: form.notes || null,
   };
-  // the label's snapshot is taken from the full evidence, so the server saves it once the rest has loaded
-  if (cur.pending?.length) toast(`Saving once ${cur.pending.join(", ")} finish loading…`, 4000);
+  const here = () => cur?.evidence.object_id === oid;  // not if another object was opened during the wait
+  committing = true;
+  // The server saves it at once and records the sources still loading as late. If it's slow to answer all the same,
+  // a small tractor in the bottom bar says so, in place: never anything over the page.
+  const slow = setTimeout(() => { $("#phase").innerHTML = Harvest.loading("Saving your label…", true); }, 400);
   try {
     const r = await api("/api/label", { method: "POST", body });
-    toast(`Saved ${r.phase} label: ${form.klass}`, 2500);
-    if (r.needle) Harvest.needle(r.needle);
+    toast(`Saved ${r.phase} label: ${klass}`, 2500);
     refreshStats();
-    const oid = cur.evidence.object_id;
-    if (r.phase === "blind") {
+    if (r.phase === "blind" && here()) {
       // reveal broker opinions for the optional second look
-      cur.labels.push({ phase: "blind", klass: form.klass });
-      cur.opinions = await api(`/api/reveal/${oid}`);
-      cur.revealed = true;
-      renderPhase();
-      renderOpinions();
-      renderLightcurve(cur.evidence);  // SELDON's fit, or its button
-      $("#opinions-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
-    } else {
+      cur.labels.push({ phase: "blind", klass });
+      const opinions = await api(`/api/reveal/${oid}`);
+      if (here()) {
+        cur.opinions = opinions;
+        cur.revealed = true;
+        renderPhase();
+        renderOpinions();
+        renderLightcurve(cur.evidence);  // SELDON's fit, or its button
+        $("#opinions-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else if (here()) {
       next();
     }
+    if (r.needle_pending) findNeedle(r.id, oid);
   } catch (e) {
     toast("Save failed: " + e.message, 5000);
+  } finally {
+    committing = false;
+    clearTimeout(slow);
+    if (cur) renderPhase();
   }
 }
 

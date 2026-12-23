@@ -131,7 +131,7 @@ def run():
             "xm_top_host_ls_id": top_host.get("ls_id"),
             "xm_top_host_d_dlr": top_host.get("d_dlr"),
             "xm_top_host_zphot": top_host.get("z_phot_median"),
-            **{f"snap_{k}": v for k, v in json.loads(row["snapshot"] or "{}").items() if k != "fetched_at"},
+            **{f"snap_{k}": ";".join(v) if isinstance(v, list) else v for k, v in json.loads(row["snapshot"] or "{}").items() if k != "fetched_at"},
             **_broker_summary(raw),
         }
         objects.append(rec)
