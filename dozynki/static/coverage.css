@@ -1,6 +1,6 @@
-/* Landing page Coverage card (coverage.js): one circle per night, shaded by the share vetted. */
-:root { --cv-0: color-mix(in srgb, var(--accent) 28%, var(--card)); --cv-1: color-mix(in srgb, var(--accent) 50%, var(--card));
-  --cv-2: color-mix(in srgb, var(--accent) 72%, var(--card)); --cv-3: color-mix(in srgb, var(--accent) 88%, var(--ink)); --cv-4: var(--accent); }
+/* Landing page Coverage card (coverage.js): one circle per night, shaded in the survey's color by the share vetted. */
+.coverage { --cv-0: color-mix(in srgb, var(--sv) 28%, var(--card)); --cv-1: color-mix(in srgb, var(--sv) 50%, var(--card));
+  --cv-2: color-mix(in srgb, var(--sv) 74%, var(--card)); --cv-3: var(--sv); --cv-4: color-mix(in srgb, var(--sv) 65%, var(--ink)); }
 .cv-hero { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 4px 0 2px; }
 .cv-hero b { font-size: 28px; font-variant-numeric: tabular-nums; }
 .cv-hero span { color: var(--muted); }
@@ -11,7 +11,7 @@
 .cv-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; justify-items: center; }
 .cv-grid em { font-style: normal; font-size: 10px; color: var(--muted); }
 .cv-dot { position: relative; display: inline-block; width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box;
-  border: 1.5px solid color-mix(in srgb, var(--accent) 45%, var(--line)); background: transparent; cursor: default; }
+  border: 1.5px solid color-mix(in srgb, var(--sv) 45%, var(--line)); background: transparent; cursor: default; }
 .cv-dot.s0 { background: var(--cv-0); border-color: var(--cv-0); }
 .cv-dot.s1 { background: var(--cv-1); border-color: var(--cv-1); }
 .cv-dot.s2 { background: var(--cv-2); border-color: var(--cv-2); }

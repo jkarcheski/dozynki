@@ -106,6 +106,7 @@
     clearTimeout(timer);
     const want = survey;
     $("#cv-hint").textContent = HINTS[want];
+    $("#coverage").dataset.survey = want; // the card takes the survey's color
     document.querySelectorAll("#cv-survey button").forEach((b) => b.classList.toggle("on", b.dataset.v === want));
     try {
       const r = await fetch(`/api/coverage?survey=${want}`);

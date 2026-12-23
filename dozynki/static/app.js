@@ -119,7 +119,7 @@ function openFound(hit) {
 
 function buildLabelBar() {
   $("#classes").innerHTML = CFG.classes
-    .map((c) => `<button data-k="${c.key}">${esc(c.label)}<kbd>${c.hotkey}</kbd></button>`)
+    .map((c) => `<button data-k="${c.key}" style="--c:var(--cls-${c.key})">${esc(c.label)}<kbd>${c.hotkey}</kbd></button>`)
     .join("");
   $("#classes").querySelectorAll("button").forEach((b) => (b.onclick = (e) => (e.shiftKey ? toggleAlt(b.dataset.k) : setClass(b.dataset.k))));
   $("#classes").insertAdjacentHTML("beforeend", `<span class="muted" style="font-size:12px">click = label · shift+click / shift+key = could also be</span>`);

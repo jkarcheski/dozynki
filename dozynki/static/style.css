@@ -8,6 +8,23 @@
     --accent: #6d8ff0; --accent-ink: #0b0b0c; --warn: #f08a63; --ok: #6fcf97; --chip: #2a2a2f;
   }
 }
+/* One color per class, in taxonomy order: the label buttons, the sky and similarity maps, the landing page's bars. */
+:root {
+  --cls-bogus: #2a78d6; --cls-sso: #eb6834; --cls-star: #1baf7a; --cls-agn: #eda100;
+  --cls-transient: #e87ba4; --cls-other: #008300; --cls-unsure: #8d8c86; --cls-none: #c9c8c2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cls-bogus: #3987e5; --cls-sso: #d95926; --cls-star: #199e70; --cls-agn: #c98500;
+    --cls-transient: #d55181; --cls-other: #008300; --cls-unsure: #7d7c76; --cls-none: #45443f;
+  }
+}
+/* One color per survey on every page: the sky map's footprints, the survey switches, the landing page. */
+:root { --fp-lsst: #008c9b; --fp-ztf: #e34948; --fp-ps1: #008a17; --fp-legacy: #f47230; --fp-euclid: #ee7fac; --fp-sdss: #c98a00; --fp-roman: #8a3fc7; }
+@media (prefers-color-scheme: dark) { :root { --fp-lsst: #14acb9; --fp-ztf: #e66767; --fp-ps1: #0aac23; --fp-legacy: #e76624; --fp-euclid: #e24d8b; --fp-sdss: #f2a600; --fp-roman: #b073e6; } }
+[data-survey="lsst"], .survey-seg [data-v="lsst"] { --sv: var(--fp-lsst); }
+[data-survey="ztf"], .survey-seg [data-v="ztf"] { --sv: var(--fp-ztf); }
+[data-survey="roman"], .survey-seg [data-v="roman"] { --sv: var(--fp-roman); }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; padding-bottom: 190px; }
 header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--card); position: sticky; top: 0; z-index: 5; }
@@ -117,6 +134,9 @@ h3 { font-size: 12px; margin: 10px 0 4px; color: var(--muted); text-transform: u
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; padding: 3px 10px; }
 .seg button.on { background: var(--accent); color: var(--accent-ink); }
+/* a switch between surveys: each has its dot, and the one that's on is tinted its color */
+.survey-seg button:not([data-v=""])::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--sv); }
+.survey-seg button.on:not([data-v=""]) { background: color-mix(in srgb, var(--sv) 24%, var(--card)); color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--sv); }
 .cutouts { display: flex; gap: 8px; flex-wrap: wrap; }
 .cutouts figure { margin: 0; text-align: center; font-size: 11px; color: var(--muted); }
 .cutouts img { width: 150px; height: 150px; image-rendering: pixelated; background: #000; display: block; border-radius: 4px; }
@@ -180,12 +200,16 @@ footer { position: fixed; bottom: 0; left: 0; right: 0; background: var(--card);
 footer .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #classes button { min-width: 120px; }
 #classes button kbd, .chips kbd { font-size: 10px; color: var(--muted); margin-left: 4px; }
-#classes button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-#classes button.on kbd { color: var(--accent-ink); }
-#classes button.alt { border: 2px dashed var(--accent); color: var(--accent); }
+/* a label takes its class's color (app.js sets --c): full when picked, dashed as "could also be", a tint under the pointer */
+#classes button:hover { border-color: var(--c); background: color-mix(in srgb, var(--c) 14%, var(--card)); }
+#classes button.on { --on-c: #0b0b0c; background: var(--c); color: var(--on-c); border-color: var(--c); }
+#classes button.on[data-k="other"] { --on-c: #fff; }
+#classes button.on kbd { color: inherit; }
+#classes button.alt { border: 2px dashed var(--c); background: color-mix(in srgb, var(--c) 14%, var(--card)); }
 #classes button.alt::after { content: " ?"; font-weight: 700; }
 .chips button, #subclasses button { padding: 2px 9px; font-size: 12px; border-radius: 12px; }
-.chips button.on, #subclasses button.on { background: var(--ink); color: var(--card); }
+.chips button.on { background: var(--ink); color: var(--card); }
+#subclasses button.on { background: var(--cls-transient); color: #0b0b0c; border-color: var(--cls-transient); }
 #notes { flex: 1; min-width: 160px; }
 .host { font-size: 12px; color: var(--muted); }
 .phase { font-size: 12px; font-weight: 600; }
