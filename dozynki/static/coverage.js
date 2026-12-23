@@ -1,5 +1,6 @@
 // Landing page Coverage card: share of LSST or ZTF objects vetted, overall and per night, from /api/coverage (coverage.py).
-// A month calendar with one circle per night (Rubin dayObs, or UTC date for ZTF), shaded by the share of that night's objects vetted.
+// A month calendar with one circle per night (Rubin dayObs, or UTC date for ZTF), sized by how many objects first alerted then
+// and shaded by the share of them vetted; a night with all of them vetted is gold.
 
 (() => {
   const $ = (s) => document.querySelector(s);
@@ -13,9 +14,13 @@
     { max: 0.01, label: "0.1–1%" },
     { max: 0.1, label: "1–10%" },
     { max: 1, label: "10–99%" },
-    { max: Infinity, label: "all" },
+    { max: Infinity, label: "complete" },
   ];
   const step = (share) => (share >= 1 ? 4 : STEPS.findIndex((s) => share < s.max));
+  // Circle sizes: the fewest objects for the 2nd to 5th size. Each survey has its own steps, so its busy nights stand out
+  // from its quiet ones (LSST nights run from 1 object to 500,000, ZTF's are mostly tens of thousands).
+  const SIZES = { lsst: [100, 1000, 10000, 100000], ztf: [5000, 20000, 40000, 60000] };
+  const sizeStep = (n) => SIZES[survey].filter((lo) => n >= lo).length;
   const SURVEY_KEY = "dozynki.coverage.survey";
   const HINTS = { lsst: "LSST objects by the Rubin night of their first ANTARES alert",
     ztf: "ZTF objects by the UTC night of their first ANTARES alert" };
@@ -33,11 +38,11 @@
     let cls = "cv-dot";
     if (r.size === null) cls += " uncounted";
     else if (r.size === 0) cls += " empty";
-    else if (r.vetted) cls += ` s${step(r.vetted / r.size)}`;
+    else cls += ` z${sizeStep(r.size)}` + (r.vetted ? ` s${step(r.vetted / r.size)}` : "");
     if (r.mine) cls += " mine";
     const label = r.size === null ? `${r.night}: not counted yet` + (r.vetted ? `; ${r.vetted} vetted` : "")
       : r.size === 0 ? `${r.night}: no ${NAME()} objects first alerted`
-      : `${r.night}: ${pct(r.vetted, r.size)} of ${fmt(r.size)} objects vetted (${fmt(r.vetted)}; you ${fmt(r.mine)})`;
+      : `${r.night}: ${fmt(r.size)} objects, ${r.vetted >= r.size ? "all" : pct(r.vetted, r.size)} vetted (${fmt(r.vetted)}; you ${fmt(r.mine)})`;
     return `<span class="${cls}" data-tip="${esc(label)}" aria-label="${esc(label)}" role="img"></span>`;
   }
 
@@ -55,10 +60,13 @@
   }
 
   function legend() {
-    return `<span><i class="cv-dot"></i> none vetted</span>`
-      + STEPS.map((s, i) => `<span><i class="cv-dot s${i}"></i> ${s.label}</span>`).join("")
-      + `<span><i class="cv-dot mine"></i> you vetted here</span>`
-      + `<span><i class="cv-dot empty"></i> no objects</span><span><i class="cv-dot uncounted"></i> not counted yet</span>`;
+    const lo = SIZES[survey];
+    const sizes = [`under ${fmt(lo[0])}`, ...lo.slice(0, 3).map((n, i) => `${fmt(n)}–${fmt(lo[i + 1])}`), `${fmt(lo[3])} or more`];
+    return `<div><b>Objects that night</b>` + sizes.map((s, i) => `<span><i class="cv-dot z${i}"></i> ${s}</span>`).join("")
+      + `<span><i class="cv-dot empty"></i> none</span><span><i class="cv-dot uncounted"></i> not counted yet</span></div>`
+      + `<div><b>Vetted</b><span><i class="cv-dot z2"></i> none</span>`
+      + STEPS.map((s, i) => `<span><i class="cv-dot z2 s${i}"></i> ${s.label}</span>`).join("")
+      + `<span><i class="cv-dot z2 mine"></i> some by you</span></div>`;
   }
 
   function table(nights) {
@@ -69,10 +77,11 @@
   }
 
   function render(c) {
-    const t = c.total;
+    const t = c.total, done = c.nights.filter((r) => r.size && r.vetted >= r.size).length;
     $("#cv-hero").innerHTML = t.size
       ? `<b>${pct(t.vetted, t.size)}</b><span>of ${fmt(t.size)} ${NAME()} objects vetted: ${fmt(t.vetted)} by everyone, `
         + `<strong>${fmt(t.mine)} (${pct(t.mine, t.size)}) by you</strong></span>`
+        + (done ? `<span class="cv-done"><i class="cv-dot z2 s4"></i> ${fmt(done)} night${done === 1 ? "" : "s"} complete</span>` : "")
       : `<b>—</b><span>${c.nights.length ? "no night has been counted yet" : `no ${NAME()} objects queued yet`}</span>`;
     const notes = [];
     if (t.nights_counted < t.nights) notes.push(`${t.nights_counted} of ${t.nights} nights counted${c.counting ? ", counting…" : ""}`);

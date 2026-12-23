@@ -42,7 +42,7 @@ const Tour = (() => {
         { el: card("#tiles"), title: "Progress",
           body: "How many objects you and others have labeled, broken down by class. The links download your transient candidates as CSV or tab-separated TXT." },
         { el: card("#cv-hero"), title: "Coverage",
-          body: "Which nights have been sampled and labeled by you and others. Toggle between LSST and ZTF. An object appears on the calendar only on the night of its first alert." },
+          body: "Which nights have been sampled and labeled by you and others. A bigger circle is a night with more new objects, a darker one has more of them vetted, and gold means all of them. Toggle between LSST and ZTF. An object appears on the calendar only on the night of its first alert." },
         { el: ".help-btn", title: "Help is always here :)",
           body: "Open Help on any page to take that page's tour, start this one again, or browse example alerts: what supernovae, AGN, variable stars and bogus detections look like here, with links to explore more like them in Similar." },
       ],
