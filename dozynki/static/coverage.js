@@ -39,7 +39,6 @@
     if (r.size === null) cls += " uncounted";
     else if (r.size === 0) cls += " empty";
     else cls += ` z${sizeStep(r.size)}` + (r.vetted ? ` s${step(r.vetted / r.size)}` : "");
-    if (r.mine) cls += " mine";
     const label = r.size === null ? `${r.night}: not counted yet` + (r.vetted ? `; ${r.vetted} vetted` : "")
       : r.size === 0 ? `${r.night}: no ${NAME()} objects first alerted`
       : `${r.night}: ${fmt(r.size)} objects, ${r.vetted >= r.size ? "all" : pct(r.vetted, r.size)} vetted (${fmt(r.vetted)}; you ${fmt(r.mine)})`;
@@ -65,8 +64,7 @@
     return `<div><b>Objects that night</b>` + sizes.map((s, i) => `<span><i class="cv-dot z${i}"></i> ${s}</span>`).join("")
       + `<span><i class="cv-dot empty"></i> none</span><span><i class="cv-dot uncounted"></i> not counted yet</span></div>`
       + `<div><b>Vetted</b><span><i class="cv-dot z2"></i> none</span>`
-      + STEPS.map((s, i) => `<span><i class="cv-dot z2 s${i}"></i> ${s.label}</span>`).join("")
-      + `<span><i class="cv-dot z2 mine"></i> some by you</span></div>`;
+      + STEPS.map((s, i) => `<span><i class="cv-dot z2 s${i}"></i> ${s.label}</span>`).join("") + `</div>`;
   }
 
   function table(nights) {

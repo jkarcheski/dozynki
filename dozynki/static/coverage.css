@@ -19,10 +19,6 @@
 .cv-dot.s2 { background: var(--cv-2); border-color: var(--cv-2); }
 .cv-dot.s3 { background: var(--cv-3); border-color: var(--cv-3); }
 .cv-dot.s4 { background: var(--cv-4); border-color: var(--wheat-dark); }
-/* you vetted some of this night: a small dot in the middle, ringed so it shows on any shade */
-.cv-dot.mine::after { content: ""; position: absolute; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px;
-  border-radius: 50%; background: var(--ink); box-shadow: 0 0 0 1px var(--card); }
-.cv-dot.mine.z0::after { width: 3px; height: 3px; margin: -1.5px 0 0 -1.5px; box-shadow: none; }
 .cv-dot.empty { width: 4px; height: 4px; margin: 5px; border: 0; background: var(--line); }
 .cv-dot.uncounted { border-style: dashed; border-color: var(--muted); }
 .cv-dot:hover { outline: 2px solid var(--ink); outline-offset: 1px; }
