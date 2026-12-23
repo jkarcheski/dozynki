@@ -41,7 +41,7 @@ header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding
 .tabs a.brand:hover { background: none; }
 .tabs .stale { margin-left: 10px; font-size: 15px; padding: 3px 10px; border-radius: 12px; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); cursor: help; }
 /* search box (app.py's _nav): any page, opens the object in the vetter */
-header > form.find input { width: 200px; padding: 4px 10px; font-size: 16px; }
+header > form.find input { width: 290px; max-width: 100%; box-sizing: border-box; padding: 4px 10px; font-size: 16px; }
 header > form.find input.busy { opacity: .6; cursor: progress; }
 header > form.find { position: relative; }
 header > form.find .find-note { position: absolute; top: calc(100% + 6px); right: 0; z-index: 6; width: min(300px, 90vw); padding: 8px 10px;
