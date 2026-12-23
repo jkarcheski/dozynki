@@ -35,7 +35,7 @@ async function init() {
     [L.cleared, "back, then cleared"], [L.skipped, "then skipped"]].filter(([n]) => n);
   const tiles = [
     ["pending", q.pending], ["labeled", L.total, now.length > 1 ? now.map(([n, k]) => `${n} ${k}`).join(" · ") : ""],
-    ["watching", q.watch], ["skipped", q.skipped], ["changed on a later look", s.revised_after_reveal],
+    ["watching", q.watch], ["changed on a later look", s.revised_after_reveal],
   ];
   $("#tiles").innerHTML = tiles.map(([k, n, note]) => `<div class="tile"><b>${n || 0}</b><span>${k}</span>`
     + `${note ? `<small>${esc(note)}</small>` : ""}</div>`).join("");
