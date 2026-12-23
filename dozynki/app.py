@@ -147,8 +147,6 @@ def _nav(active, request):
     return (f'<nav class="tabs"><a href="/" class="brand">Dozynki</a>{tabs}{stale}</nav>{find}'
             f'<div class="corner">{help_}{who}</div>'
             '<link rel="stylesheet" href="/static/tour.css">'
-            # the title's font, Playwrite Polska: only the letters of "Dozynki" are downloaded, a few kB
-            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playwrite+PL&text=Dozynki&display=swap">'
             '<script src="/static/daily-alert.js" defer></script><script src="/static/find.js" defer></script>'
             '<script src="/static/tour.js" defer></script>')
 
